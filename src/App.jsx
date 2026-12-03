@@ -1069,7 +1069,7 @@ function App() {
     let loadedMovementType = true
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const result = filterStocksForCurrentCustomer(supabase
+      const result = await filterStocksForCurrentCustomer(supabase
         .from('stocks')
         .select(
           'id, customer_name, customer_phone, stock_date, before_dry_bags, before_dry_weight, after_dry_bags, after_dry_weight, drying_ratio, available_stock, user_id, owner_id, admin_id, created_by, stock_reason, movement_type, round_id',
