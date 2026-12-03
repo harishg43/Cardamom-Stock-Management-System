@@ -1,29 +1,24 @@
 import { useEffect, useMemo, useState } from 'react'
 import FarmerSelect from '../components/FarmerSelect'
+import { formatDryingRatio, getDryingRatio } from '../services/dryingRatio'
 
 const emptyForm = {
   farmerId: '',
   customerName: '',
+  customerSearch: '',
   customerPhone: '',
   stockDate: '',
   beforeDryBags: '',
   beforeDryWeight: '',
   afterDryBags: '',
   afterDryWeight: '',
-  whatsappConsent: false,
-  smsConsent: false,
 }
 
 function AddStock({ onSave, editItem, onCancelEdit, canManage, farmerOptions = [], t = (value) => value }) {
-  const normalizePhone = (value) => value.replace(/\D/g, '').slice(0, 10)
-  const [allowPhoneOverride, setAllowPhoneOverride] = useState(false)
-
-  const formatRatio = (value) => {
-    const fixed = value.toFixed(3)
-    return fixed.endsWith('0') ? fixed.slice(0, -1) : fixed
-  }
-
   const [form, setForm] = useState(emptyForm)
+  const [saving, setSaving] = useState(false)
+  const [validationMessage, setValidationMessage] = useState('')
+  const selectedCustomer = farmerOptions.find((customer) => customer.id === form.farmerId)
 
   useEffect(() => {
     if (!editItem) {
@@ -34,39 +29,30 @@ function AddStock({ onSave, editItem, onCancelEdit, canManage, farmerOptions = [
     setForm({
       farmerId: editItem.farmerId ?? editItem.ownerId ?? '',
       customerName: editItem.customerName,
+      customerSearch: editItem.customerName,
       customerPhone: editItem.customerPhone ?? '',
       stockDate: editItem.stockDate,
       beforeDryBags: editItem.beforeDryBags == null ? '' : String(editItem.beforeDryBags),
       beforeDryWeight: editItem.beforeDryWeight == null ? '' : String(editItem.beforeDryWeight),
       afterDryBags: editItem.afterDryBags == null ? '' : String(editItem.afterDryBags),
       afterDryWeight: editItem.afterDryWeight == null ? '' : String(editItem.afterDryWeight),
-      whatsappConsent: editItem.whatsappConsent ?? false,
-      smsConsent: editItem.smsConsent ?? false,
     })
-    setAllowPhoneOverride(false)
   }, [editItem])
 
-  const beforeDry = Number(form.beforeDryWeight)
-  const afterDry = Number(form.afterDryWeight)
-  const ratio = useMemo(() => {
-    if (!beforeDry || beforeDry <= 0 || !afterDry || afterDry <= 0) {
-      return 0
-    }
-    return (afterDry / beforeDry) * 100
-  }, [afterDry, beforeDry])
+  const ratio = useMemo(() => getDryingRatio(form.beforeDryWeight, form.afterDryWeight), [
+    form.afterDryWeight,
+    form.beforeDryWeight,
+  ])
 
   const handleChange = (field) => (event) => {
-    const value = field === 'customerPhone' ? normalizePhone(event.target.value) : event.target.value
-
     setForm((previous) => ({
       ...previous,
-      [field]: value,
+      [field]: event.target.value,
     }))
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
-    const isPhoneValid = /^\d{10}$/.test(form.customerPhone)
     const beforeBagCount = form.beforeDryBags === '' ? null : Number(form.beforeDryBags)
     const beforeWeight = form.beforeDryWeight === '' ? null : Number(form.beforeDryWeight)
     const afterBagCount = form.afterDryBags === '' ? null : Number(form.afterDryBags)
@@ -81,9 +67,7 @@ function AddStock({ onSave, editItem, onCancelEdit, canManage, farmerOptions = [
     const afterProvided = afterBagCount !== null || afterWeight !== null
 
     if (
-      !form.customerName.trim() ||
-      !form.customerPhone.trim() ||
-      !isPhoneValid ||
+      !selectedCustomer ||
       !form.stockDate ||
       (!beforeProvided && !afterProvided) ||
       !validBags(beforeBagCount) ||
@@ -91,25 +75,29 @@ function AddStock({ onSave, editItem, onCancelEdit, canManage, farmerOptions = [
       !paired(beforeBagCount, beforeWeight) ||
       !paired(afterBagCount, afterWeight)
     ) {
+      setValidationMessage(!selectedCustomer ? t('customerSelectionRequired') : t('stockFieldsInvalid'))
       return
     }
 
-    onSave({
-      farmerId: form.farmerId || null,
-      customerName: form.customerName.trim(),
-      customerPhone: form.customerPhone.trim(),
-      stockDate: form.stockDate,
-      beforeDryBags: beforeBagCount,
-      beforeDryWeight: beforeWeight,
-      afterDryBags: afterBagCount,
-      afterDryWeight: afterWeight,
-      dryingRatio: beforeWeight > 0 && afterWeight !== null ? (afterWeight / beforeWeight) * 100 : 0,
-      whatsappConsent: form.whatsappConsent,
-      smsConsent: form.smsConsent,
-    })
+    setValidationMessage('')
+    setSaving(true)
+    try {
+      const saved = await onSave({
+        farmerId: form.farmerId,
+        customerName: selectedCustomer.name,
+        customerPhone: selectedCustomer.phone,
+        stockDate: form.stockDate,
+        beforeDryBags: beforeBagCount,
+        beforeDryWeight: beforeWeight,
+        afterDryBags: afterBagCount,
+        afterDryWeight: afterWeight,
+        dryingRatio: getDryingRatio(beforeWeight, afterWeight) ?? 0,
+      })
 
-    setForm(emptyForm)
-    setAllowPhoneOverride(false)
+      if (saved) setForm(emptyForm)
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -118,103 +106,36 @@ function AddStock({ onSave, editItem, onCancelEdit, canManage, farmerOptions = [
       {!canManage ? <p className="permission-note">{t('adminOnlyStockNote')}</p> : null}
       <form className="stock-form" onSubmit={handleSubmit}>
         <fieldset className="form-fieldset" disabled={!canManage}>
-        {farmerOptions.length > 0 ? (
           <FarmerSelect
-            key={form.farmerId || 'add-farmer'}
             farmerOptions={farmerOptions}
             value={form.farmerId}
+            searchValue={selectedCustomer?.name ?? form.customerSearch}
+            onSearchChange={(customerSearch) => setForm((previous) => ({ ...previous, customerSearch }))}
             label={t('customerName')}
+            placeholder={t('customerSearchPlaceholder')}
+            noResults={t('noRegisteredCustomers')}
+            mobileMissing={t('mobileNumberMissing')}
             onChange={(selected) => {
-              setAllowPhoneOverride(false)
+              const customer = typeof selected === 'object' ? selected : null
               setForm((previous) => ({
                 ...previous,
-                farmerId: typeof selected === 'object' ? selected.id : '',
-                customerName: typeof selected === 'object' ? selected.name : '',
-                customerPhone: typeof selected === 'object' ? selected.phone : '',
-                whatsappConsent: typeof selected === 'object' ? Boolean(selected.whatsappConsent) : false,
-                smsConsent: typeof selected === 'object' ? Boolean(selected.smsConsent) : false,
+                farmerId: customer?.id ?? '',
+                customerName: customer?.name ?? '',
+                customerSearch: customer?.name ?? previous.customerSearch,
+                customerPhone: customer?.phone ?? '',
               }))
             }}
-            disabled={!canManage}
+            disabled={!canManage || Boolean(editItem)}
           />
-        ) : null}
-        {farmerOptions.length === 0 ? (
-          <>
-            <label>
-              {t('customerName')}
-              <input
-                type="text"
-                value={form.customerName}
-                onChange={handleChange('customerName')}
-                placeholder={t('customerName')}
-              />
-            </label>
-            <label>
-              {t('phoneNumber')}
-              <input
-                type="text"
-                value={form.customerPhone}
-                onChange={handleChange('customerPhone')}
-                placeholder="8270153291"
-                inputMode="numeric"
-                maxLength={10}
-              />
-            </label>
-          </>
-        ) : null}
-        {farmerOptions.length > 0 ? (
-          <>
-            <label>
-              <input
-                type="checkbox"
-                checked={form.whatsappConsent}
-                onChange={(event) =>
-                  setForm((previous) => ({ ...previous, whatsappConsent: event.target.checked }))
-                }
-              />
-              WhatsApp consent
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={form.smsConsent}
-                onChange={(event) =>
-                  setForm((previous) => ({ ...previous, smsConsent: event.target.checked }))
-                }
-              />
-              SMS consent
-            </label>
-          </>
-        ) : null}
-        {farmerOptions.length > 0 ? (
-          <>
-            <label>
-              {t('phoneNumber')}
-              <input
-                type="text"
-                value={form.customerPhone}
-                onChange={handleChange('customerPhone')}
-                placeholder="8270153291"
-                inputMode="numeric"
-                maxLength={10}
-                readOnly={!allowPhoneOverride || !form.farmerId}
-              />
-            </label>
-            {form.farmerId ? (
-              <label className="phone-override-toggle">
-                <input
-                  type="checkbox"
-                  checked={allowPhoneOverride}
-                  onChange={(event) => setAllowPhoneOverride(event.target.checked)}
-                />
-                Edit this stock's phone number only
-              </label>
-            ) : null}
-          </>
-        ) : null}
-        {!/^\d{10}$/.test(form.customerPhone) && form.customerPhone ? (
-          <p className="auth-message">{t('phoneValidation')}</p>
-        ) : null}
+          <label>
+            {t('phoneNumber')}
+            <input
+              type="text"
+              value={selectedCustomer?.phone ?? form.customerPhone}
+              readOnly
+              placeholder={selectedCustomer ? t('mobileNumberMissing') : t('selectCustomerPhonePrompt')}
+            />
+          </label>
 
         <label>
           {t('date')}
@@ -277,16 +198,17 @@ function AddStock({ onSave, editItem, onCancelEdit, canManage, farmerOptions = [
           </label>
         </fieldset>
 
-        <p className="ratio-text">{t('dryedRatio')}: {Number.isFinite(ratio) ? `${formatRatio(ratio)}%` : '0%'}</p>
+        <p className="ratio-text">{t('dryedRatio')}: {formatDryingRatio(ratio)}</p>
 
         <div className="actions">
-          <button type="submit">{editItem ? t('updateStock') : t('saveStock')}</button>
+          <button type="submit" disabled={saving}>{saving ? t('saving') : editItem ? t('updateStock') : t('saveStock')}</button>
           {editItem ? (
             <button type="button" className="secondary" onClick={onCancelEdit}>
               {t('cancel')}
             </button>
           ) : null}
         </div>
+        {validationMessage ? <p className="auth-message" role="alert">{validationMessage}</p> : null}
         </fieldset>
       </form>
     </section>

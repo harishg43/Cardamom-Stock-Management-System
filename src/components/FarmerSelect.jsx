@@ -1,22 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-function FarmerSelect({ farmerOptions = [], value, onChange, label, placeholder = 'Search and select farmer', disabled = false }) {
-  const uniqueFarmers = useMemo(() => {
-    const map = new Map()
-    farmerOptions.forEach((farmer) => {
-      const name = String(farmer.name ?? '').trim()
-      const phone = String(farmer.phone ?? '').trim()
-      if (!name) return
-      const key = `${name.toLocaleLowerCase()}::${phone}`
-      if (!map.has(key)) map.set(key, { ...farmer, name, phone })
-    })
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name))
-  }, [farmerOptions])
+function FarmerSelect({
+  farmerOptions = [],
+  value,
+  searchValue = '',
+  onSearchChange = () => {},
+  onChange,
+  label,
+  placeholder = 'Search and select customer',
+  noResults = 'No matching registered customers',
+  mobileMissing = 'Mobile number missing',
+  disabled = false,
+}) {
+  const options = useMemo(
+    () => farmerOptions
+      .map((farmer) => ({
+        ...farmer,
+        name: String(farmer.name ?? '').trim(),
+        phone: String(farmer.phone ?? '').trim(),
+      }))
+      .filter((farmer) => farmer.id && farmer.name)
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    [farmerOptions],
+  )
 
-  const selected = uniqueFarmers.find((farmer) => farmer.id === value)
-  const [query, setQuery] = useState(selected?.name ?? '')
+  const selected = options.find((farmer) => farmer.id === value)
   const [open, setOpen] = useState(false)
   const rootRef = useRef(null)
+  const optionsId = useId()
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
@@ -27,13 +38,13 @@ function FarmerSelect({ farmerOptions = [], value, onChange, label, placeholder 
   }, [])
 
   const matches = useMemo(() => {
-    const search = query.trim().toLocaleLowerCase()
-    if (!search) return uniqueFarmers
-    return uniqueFarmers.filter((farmer) =>
+    const search = searchValue.trim().toLocaleLowerCase()
+    if (!search) return options
+    return options.filter((farmer) =>
       farmer.name.toLocaleLowerCase().includes(search) ||
       farmer.phone.includes(search),
     )
-  }, [query, uniqueFarmers])
+  }, [searchValue, options])
 
   return (
     <div className="farmer-select" ref={rootRef}>
@@ -41,23 +52,23 @@ function FarmerSelect({ farmerOptions = [], value, onChange, label, placeholder 
         {label}
         <input
           type="text"
-          value={query}
+          value={searchValue}
           disabled={disabled}
           placeholder={placeholder}
           autoComplete="off"
           role="combobox"
           aria-expanded={open}
-          aria-controls="farmer-select-options"
+          aria-controls={optionsId}
           onFocus={() => setOpen(true)}
           onChange={(event) => {
-            setQuery(event.target.value)
+            onSearchChange(event.target.value)
             setOpen(true)
-            if (!event.target.value.trim()) onChange('')
+            if (selected) onChange('')
           }}
         />
       </label>
       {open && !disabled ? (
-        <div className="farmer-select-options" id="farmer-select-options" role="listbox">
+        <div className="farmer-select-options" id={optionsId} role="listbox">
           {matches.length ? matches.map((farmer) => (
             <button
               type="button"
@@ -67,15 +78,15 @@ function FarmerSelect({ farmerOptions = [], value, onChange, label, placeholder 
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 onChange(farmer)
-                setQuery(farmer.name)
+                onSearchChange(farmer.name)
                 setOpen(false)
               }}
             >
               <strong>{farmer.name}</strong>
-              <span>{farmer.phone || 'Mobile number missing'}</span>
+              <span>{farmer.phone || mobileMissing}</span>
             </button>
           )) : (
-            <p>No matching registered farmers</p>
+            <p>{noResults}</p>
           )}
         </div>
       ) : null}

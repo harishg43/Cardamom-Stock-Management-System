@@ -1,10 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { Download, FileText } from 'lucide-react'
+import FarmerSelect from './FarmerSelect'
+import {
+  getCustomerReportData,
+  getCustomerReportSummary,
+  getCustomerRoundHistory,
+  isStockOutRecord,
+} from '../services/customerReport'
 
 const toIsoDate = (date) => {
   const year = date.getFullYear()
@@ -15,45 +22,75 @@ const toIsoDate = (date) => {
 
 const getStockDate = (stock) => String(stock?.stockDate ?? '').slice(0, 10)
 
-const isStockOut = (stock) =>
-  Boolean(String(stock?.stockReason ?? '').trim()) || Number(stock?.afterDryWeight ?? 0) < 0
+const formatBags = (value) => value == null || value === '' ? 'Unavailable' : String(value)
 
-const formatBags = (value) => value == null ? 'Unavailable' : String(value)
-
-const formatWeight = (value) => value == null
+const formatWeight = (value) => value == null || value === '' || !Number.isFinite(Number(value))
   ? 'Unavailable'
-  : `${Number(value).toFixed(2)} kg`
+  : `${Math.abs(Number(value)).toFixed(2)} kg`
 
-const formatDryingRatio = (record) => {
-  const beforeWeight = record.beforeDryWeight
-  const afterWeight = record.afterDryWeight
-  if (beforeWeight != null && afterWeight != null && Number(beforeWeight) > 0) {
-    return `${((Number(afterWeight) / Number(beforeWeight)) * 100).toFixed(1)}%`
-  }
-  return 'Unavailable'
-}
-
-function ReportsPage({ stocks, isSuperAdmin, roleLabel, generatedBy, currentUserId }) {
-  const [reportType, setReportType] = useState('daily')
-  const [fromDate, setFromDate] = useState(toIsoDate(new Date()))
+function ReportsPage({
+  stocks,
+  rounds = [],
+  farmerOptions = [],
+  isSuperAdmin,
+  roleLabel,
+  generatedBy,
+  t = (key) => key,
+}) {
+  const [reportType, setReportType] = useState('custom')
+  const [fromDate, setFromDate] = useState('')
   const [toDate, setToDate] = useState(toIsoDate(new Date()))
   const [farmerKey, setFarmerKey] = useState('')
-  const [farmerQuery, setFarmerQuery] = useState('')
+  const [farmerSearch, setFarmerSearch] = useState('')
   const [stockType, setStockType] = useState('all')
+  const [selectedRoundId, setSelectedRoundId] = useState('')
   const [message, setMessage] = useState('')
+  const selectedCustomer = farmerOptions.find((farmer) => farmer.id === farmerKey) ?? null
+  const customerRounds = getCustomerRoundHistory(rounds, farmerKey)
+  const selectedRound = customerRounds.find(
+    (round) => String(round.id) === String(selectedRoundId),
+  ) ?? null
+  const reportData = getCustomerReportData(
+    stocks,
+    farmerKey,
+    fromDate,
+    toDate,
+    selectedRound,
+  )
+  const earliestRecordDate = reportData.periodRecords.reduce((earliest, stock) => {
+    const stockDate = getStockDate(stock)
+    return stockDate && (!earliest || stockDate < earliest) ? stockDate : earliest
+  }, '')
+  const reportStartDate = selectedRound?.startDate &&
+    (!fromDate || selectedRound.startDate > fromDate)
+    ? selectedRound.startDate
+    : fromDate || earliestRecordDate || t('allHistory')
+  const reportEndDate = selectedRound?.endDate &&
+    (!toDate || selectedRound.endDate < toDate)
+    ? selectedRound.endDate
+    : toDate || t('allHistory')
+  const filteredRecords = selectedRoundId && !selectedRound
+    ? []
+    : reportData.periodRecords.filter((stock) => (
+      stockType === 'in'
+        ? !isStockOutRecord(stock)
+        : stockType === 'out'
+          ? isStockOutRecord(stock)
+          : true
+    ))
+  const summary = getCustomerReportSummary(filteredRecords)
 
-  const farmers = useMemo(() => {
-    const map = new Map()
-    stocks.forEach((stock) => {
-      const key = stock.farmerId || `${stock.customerName}|${stock.customerPhone || ''}`
-      if (!map.has(key)) map.set(key, {
-        key,
-        name: stock.customerName,
-        phone: stock.customerPhone || '',
-      })
-    })
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name))
-  }, [stocks])
+  const formatTotalWeight = (field) =>
+    field.hasValues ? `${field.value.toFixed(2)} kg` : 'Unavailable'
+  const formatTotalBags = (field) =>
+    field.hasValues ? `${field.value} bags` : 'Unavailable'
+  const getRoundNumber = (record) => {
+    const round = rounds.find((item) =>
+      String(item.id) === String(record.roundId) &&
+      String(item.customerId ?? '') === String(record.farmerId ?? record.ownerId ?? record.userId ?? ''),
+    )
+    return round?.roundNumber ?? '-'
+  }
 
   const applyPreset = (type) => {
     setReportType(type)
@@ -77,71 +114,34 @@ function ReportsPage({ stocks, isSuperAdmin, roleLabel, generatedBy, currentUser
 
   const generatePdf = async () => {
     setMessage('')
-    if (!fromDate || !toDate) {
-      setMessage('Please select a valid date range.')
-      return
-    }
-    if (fromDate > toDate) {
-      setMessage('From Date cannot be after To Date.')
+    if (fromDate && toDate && fromDate > toDate) {
+      setMessage(t('reportDateOrder'))
       return
     }
 
-    let records = stocks.filter((stock) => {
-      const stockDate = getStockDate(stock)
-      return stockDate >= fromDate && stockDate <= toDate
-    })
-    if (farmerKey) {
-      const selected = farmers.find((farmer) => farmer.key === farmerKey)
-      if (selected) {
-        records = records.filter((stock) => {
-          if (selected.key === (stock.farmerId || '')) return true
-          return stock.customerName === selected.name &&
-            (stock.customerPhone || '') === selected.phone
-        })
-      }
+    if (farmerKey && !selectedCustomer) {
+      setMessage(t('selectedCustomerUnavailable'))
+      return
     }
-    if (stockType === 'in') {
-      records = records.filter((stock) => !isStockOut(stock))
-    } else if (stockType === 'out') {
-      records = records.filter(isStockOut)
+
+    if (selectedRoundId && !selectedRound) {
+      setMessage(t('selectedRoundUnavailable'))
+      return
     }
+
+    const records = filteredRecords
 
     const typeTitles = {
-      daily: 'Daily Stock Report',
-      weekly: 'Weekly Stock Report',
-      monthly: 'Monthly Stock Report',
-      custom: 'Custom Date Range Report',
-      farmer: 'Farmer-wise Stock Report',
-      'stock-in': 'Stock In Report',
-      'stock-out': 'Stock Out Report',
-      complete: 'Complete Stock Report',
+      daily: t('dailyStockReport'),
+      weekly: t('weeklyStockReport'),
+      monthly: t('monthlyStockReport'),
+      custom: t('customDateRangeReport'),
+      farmer: t('farmerWiseStockReport'),
+      'stock-in': t('stockInReport'),
+      'stock-out': t('stockOutReport'),
+      complete: t('completeStockReport'),
     }
     const title = typeTitles[reportType] || 'Stock Report'
-    const totalStockAdded = records
-      .filter((stock) => !isStockOut(stock))
-      .reduce((sum, stock) => sum + Number(stock.afterDryWeight), 0)
-    const totalStockRemoved = records
-      .filter(isStockOut)
-      .reduce((sum, stock) => sum + Math.abs(Number(stock.afterDryWeight)), 0)
-    let balanceRecords = stocks.filter((stock) => getStockDate(stock) <= toDate)
-    if (farmerKey) {
-      const selected = farmers.find((farmer) => farmer.key === farmerKey)
-      if (selected) {
-        balanceRecords = balanceRecords.filter((stock) =>
-          stock.farmerId
-            ? stock.farmerId === selected.key
-            : stock.customerName === selected.name &&
-              (stock.customerPhone || '') === selected.phone,
-        )
-      }
-    }
-    const balance = balanceRecords.reduce(
-      (sum, stock) =>
-        sum + (isStockOut(stock)
-          ? -Math.abs(Number(stock.afterDryWeight))
-          : Number(stock.afterDryWeight)),
-      0,
-    )
 
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
     const pageWidth = doc.internal.pageSize.getWidth()
@@ -157,7 +157,7 @@ function ReportsPage({ stocks, isSuperAdmin, roleLabel, generatedBy, currentUser
       doc.setFont('helvetica', 'normal')
       doc.setFontSize(9)
       doc.text(`Generated: ${generatedAt.toLocaleString()}`, 40, 68)
-      doc.text(`Selected range: ${fromDate} to ${toDate}`, pageWidth - 40, 68, { align: 'right' })
+      doc.text(`Selected range: ${reportStartDate} to ${reportEndDate}`, pageWidth - 40, 68, { align: 'right' })
     }
     const renderFooter = (data) => {
       const height = doc.internal.pageSize.getHeight()
@@ -174,30 +174,71 @@ function ReportsPage({ stocks, isSuperAdmin, roleLabel, generatedBy, currentUser
     renderHeader()
     doc.setFontSize(10)
     doc.setTextColor(30, 41, 59)
-    doc.text(`Total Farmers: ${new Set(records.map((record) => record.customerName.toLowerCase())).size}`, 40, 92)
-    doc.text(`Total Stock Added: ${totalStockAdded.toFixed(2)} KG`, 210, 92)
-    doc.text(`Total Stock Removed: ${totalStockRemoved.toFixed(2)} KG`, 390, 92)
-    doc.text(`Current Stock Balance: ${balance.toFixed(2)} KG`, 590, 92)
+    let summaryY = 92
+    if (selectedCustomer) {
+      doc.text(`Customer: ${selectedCustomer.name}`, 40, summaryY)
+      if (selectedCustomer.phone) {
+        doc.text(`Mobile: ${selectedCustomer.phone}`, 340, summaryY)
+      }
+      summaryY += 16
+    }
+    if (selectedRound) {
+      doc.text(`Round: ${selectedRound.roundNumber ?? '-'}`, 40, summaryY)
+      summaryY += 16
+    }
+    doc.setFont('helvetica', 'bold')
+    doc.text(`Total Entries: ${summary.totalEntries}`, 40, summaryY)
+    doc.setTextColor(21, 128, 61)
+    doc.text(`Total Stock In: ${formatTotalWeight(summary.stockIn)} (${summary.stockInEntries} entries)`, 220, summaryY)
+    doc.setTextColor(185, 28, 28)
+    doc.text(`Total Stock Out: ${formatTotalWeight(summary.stockOut)} (${summary.stockOutEntries} entries)`, 480, summaryY)
+    doc.setTextColor(30, 41, 59)
+    summaryY += 18
+    doc.setFont('helvetica', 'normal')
+    doc.text(
+      `Before Dry: ${formatTotalWeight(summary.beforeDryWeight)} / ${formatTotalBags(summary.beforeDryBags)} (${summary.beforeDryEntries} entries)`,
+      40,
+      summaryY,
+    )
+    doc.text(
+      `After Dry: ${formatTotalWeight(summary.afterDryWeight)} / ${formatTotalBags(summary.afterDryBags)} (${summary.afterDryEntries} entries)`,
+      340,
+      summaryY,
+    )
+    summaryY += 16
+    doc.text(
+      `Drying Ratio: ${summary.dryingRatio == null ? 'Unavailable' : `${summary.dryingRatio.toFixed(2)}%`}`,
+      40,
+      summaryY,
+    )
+    summaryY += 8
 
     const rows = records.map((record) => [
       new Date(`${getStockDate(record)}T00:00:00`).toLocaleDateString('en-GB'),
       record.customerName,
-      formatBags(record.beforeDryBags),
+      getRoundNumber(record),
       formatWeight(record.beforeDryWeight),
-      formatBags(record.afterDryBags),
+      formatBags(record.beforeDryBags),
       formatWeight(record.afterDryWeight),
-      formatDryingRatio(record),
-      isStockOut(record) ? 'Stock Out' : 'Stock In',
-      isStockOut(record) ? (record.stockReason || '-') : '-',
+      formatBags(record.afterDryBags),
+      isStockOutRecord(record) ? 'Stock Out' : 'Stock In',
     ])
 
     autoTable(doc, {
-      startY: 108,
-      head: [['Date', 'Farmer Name', 'Before Bags', 'Before kg', 'After Bags', 'After kg', 'Drying %', 'Movement', 'Reason']],
+      startY: summaryY + 12,
+      head: [['Date', 'Customer Name', 'Round', 'Before Dry (kg)', 'Before Dry Bags', 'After Dry (kg)', 'After Dry Bags', 'Movement Type']],
       body: rows,
-      styles: { fontSize: 9, cellPadding: 6, overflow: 'linebreak' },
-      headStyles: { fillColor: [15, 118, 110], textColor: [255, 255, 255] },
-      alternateRowStyles: { fillColor: [240, 253, 250] },
+      styles: { fontSize: 8, cellPadding: 5, overflow: 'linebreak', textColor: [30, 41, 59] },
+      headStyles: { fillColor: [15, 70, 80], textColor: [255, 255, 255], fontStyle: 'bold' },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return
+        const isOut = isStockOutRecord(records[data.row.index])
+        data.cell.styles.fillColor = isOut ? [254, 242, 242] : [240, 253, 244]
+        if (data.column.index === 7) {
+          data.cell.styles.textColor = isOut ? [185, 28, 28] : [21, 128, 61]
+          data.cell.styles.fontStyle = 'bold'
+        }
+      },
       margin: { left: 40, right: 40, top: 82, bottom: 48 },
       didDrawPage: (data) => {
         if (data.pageNumber > 1) renderHeader()
@@ -207,11 +248,13 @@ function ReportsPage({ stocks, isSuperAdmin, roleLabel, generatedBy, currentUser
 
     if (!rows.length) {
       doc.setFontSize(10)
-      doc.text('No stock records found for the selected filters.', 40, 128)
+      doc.text('No stock records found for the selected filters.', 40, summaryY + 30)
     }
 
     const safeTitle = title.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-    const fileName = `${safeTitle}-${fromDate}-to-${toDate}.pdf`
+    const fileStartDate = fromDate || earliestRecordDate || 'all-history'
+    const fileEndDate = toDate || 'all-history'
+    const fileName = `${safeTitle}-${fileStartDate}-to-${fileEndDate}.pdf`
 
     if (Capacitor.isNativePlatform()) {
       try {
@@ -239,72 +282,232 @@ function ReportsPage({ stocks, isSuperAdmin, roleLabel, generatedBy, currentUser
         })
         setMessage('PDF is ready to share or save.')
       } catch (error) {
-        setMessage(`PDF download failed: ${error.message || 'Unknown error'}`)
+        setMessage(t('pdfDownloadFailed').replace('{error}', error.message || 'Unknown error'))
       }
       return
     }
 
     doc.save(fileName)
+    setMessage(t('pdfDownloadStarted'))
   }
 
   return (
-    <section className="panel">
-      <h2><FileText size={18} style={{ verticalAlign: 'middle', marginRight: 8 }} />Advanced PDF Reports</h2>
-      <div className="filters-grid">
+    <section className="panel report-pdf-panel" aria-labelledby="pdf-report-title">
+      <div className="report-section-heading">
+        <div>
+          <p className="report-kicker">{t('reports')}</p>
+          <h2 id="pdf-report-title">
+            <FileText size={19} aria-hidden="true" />
+            {t('reportPdfTitle')}
+          </h2>
+          <p className="report-description">{t('reportPdfHelp')}</p>
+        </div>
+      </div>
+      <div className="report-filter-grid">
         <label>
-          Report Type
+          {t('reportType')}
           <select value={reportType} onChange={(event) => applyPreset(event.target.value)}>
-            <option value="daily">Daily Stock Report</option>
-            <option value="weekly">Weekly Stock Report</option>
-            <option value="monthly">Monthly Stock Report</option>
-            <option value="custom">Custom Date Range Report</option>
-            <option value="farmer">Farmer-wise Stock Report</option>
-            <option value="stock-in">Stock In Report</option>
-            <option value="stock-out">Stock Out Report</option>
-            {isSuperAdmin ? <option value="complete">Complete Stock Report</option> : null}
+            <option value="daily">{t('dailyStockReport')}</option>
+            <option value="weekly">{t('weeklyStockReport')}</option>
+            <option value="monthly">{t('monthlyStockReport')}</option>
+            <option value="custom">{t('customDateRangeReport')}</option>
+            <option value="farmer">{t('farmerWiseStockReport')}</option>
+            <option value="stock-in">{t('stockInReport')}</option>
+            <option value="stock-out">{t('stockOutReport')}</option>
+            {isSuperAdmin ? <option value="complete">{t('completeStockReport')}</option> : null}
           </select>
         </label>
-        <label>From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
-        <label>To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+        <label>{t('fromDate')}<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
+        <label>{t('toDate')}<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+        <FarmerSelect
+          farmerOptions={farmerOptions}
+          value={farmerKey}
+          searchValue={farmerSearch}
+          onSearchChange={setFarmerSearch}
+          onChange={(customer) => {
+            if (customer && typeof customer !== 'string') {
+              setFarmerKey(customer.id)
+              setFarmerSearch(customer.name)
+              setSelectedRoundId('')
+            } else {
+              setFarmerKey('')
+              setSelectedRoundId('')
+            }
+          }}
+          label={t('reportCustomer')}
+          placeholder={t('searchCustomer')}
+          noResults={t('noMatchingCustomers')}
+          mobileMissing={t('mobileNumberNotRegistered')}
+        />
         <label>
-          Farmer
+          {t('phoneNumber')}
           <input
             type="text"
-            list="report-farmer-options"
-            value={farmerQuery}
-            placeholder="All permitted farmers"
-            onChange={(event) => {
-              const query = event.target.value
-              setFarmerQuery(query)
-              const exact = farmers.find((farmer) =>
-                farmer.name.trim().toLocaleLowerCase() === query.trim().toLocaleLowerCase()
-              )
-              setFarmerKey(exact?.key ?? '')
-            }}
+            value={selectedCustomer?.phone ?? ''}
+            readOnly
+            placeholder={selectedCustomer
+              ? t('mobileNumberNotRegistered')
+              : t('selectCustomerToSeePhone')}
           />
-          <datalist id="report-farmer-options">
-            {farmers.map((farmer) => (
-              <option key={farmer.key} value={farmer.name}>{farmer.phone || '-'}</option>
-            ))}
-          </datalist>
         </label>
         <label>
-          Stock Type
+          {t('stockType')}
           <select value={stockType} onChange={(event) => setStockType(event.target.value)}>
-            <option value="all">All Stock</option>
-            <option value="in">Stock In</option>
-            <option value="out">Stock Out</option>
+            <option value="all">{t('allStock')}</option>
+            <option value="in">{t('stockInReport')}</option>
+            <option value="out">{t('stockOutReport')}</option>
+          </select>
+        </label>
+        <label>
+          {t('reportRound')}
+          <select
+            value={selectedRoundId}
+            onChange={(event) => setSelectedRoundId(event.target.value)}
+            disabled={!selectedCustomer}
+          >
+            <option value="">{t('allRounds')}</option>
+            {customerRounds.map((round) => (
+              <option key={round.id} value={round.id}>
+                {`${t('roundLabel')} ${round.roundNumber ?? '-'} · ${round.startDate || '-'} – ${round.endDate || t('roundOpen')}`}
+              </option>
+            ))}
           </select>
         </label>
       </div>
-      <div className="actions">
+      <div className="report-scope-card" role="status">
+        <div>
+          <span className="report-scope-label">{t('reportDataScope')}</span>
+          <strong>
+            {selectedCustomer?.name ||
+              (farmerKey ? t('selectedCustomerUnavailable') : t('allPermittedCustomers'))}
+          </strong>
+          <span className="report-scope-hint">
+            {selectedCustomer
+              ? t('reportScopeCustomerHelp')
+              : farmerKey
+                ? t('selectedCustomerUnavailable')
+                : t('reportScopeAllHelp')}
+          </span>
+        </div>
+        {selectedCustomer?.phone ? (
+          <span className="report-scope-phone">{selectedCustomer.phone}</span>
+        ) : null}
+      </div>
+      <div className="actions report-form-actions report-pdf-actions">
+        {farmerKey ? (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setFarmerKey('')
+              setFarmerSearch('')
+              setSelectedRoundId('')
+            }}
+          >
+            {t('allPermittedCustomers')}
+          </button>
+        ) : null}
         <button type="button" onClick={generatePdf}>
-          <Download size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-          Generate PDF
+          <Download size={16} aria-hidden="true" />
+          {t('generatePdf')}
         </button>
       </div>
-      {message ? <p className="auth-message">{message}</p> : null}
-      <p className="permission-note">Reports use only records permitted for {roleLabel} account {currentUserId}.</p>
+      {message ? <p className="report-page-message" role="status" aria-live="polite">{message}</p> : null}
+      <p className="report-permission-note">
+        {t('reportAccessNote').replace('{role}', roleLabel)}
+      </p>
+      <section className="report-results" aria-labelledby="report-results-title">
+        <div className="report-section-heading">
+          <div>
+            <p className="report-kicker">{t('reports')}</p>
+            <h2 id="report-results-title">{t('reportResults')}</h2>
+            <p className="report-description">
+              {selectedCustomer ? `${t('reportCustomer')}: ${selectedCustomer.name}` : t('reportScopeAllHelp')}
+              {selectedRound ? ` · ${t('roundLabel')} ${selectedRound.roundNumber ?? '-'}` : ''}
+              {` · ${reportStartDate} – ${reportEndDate}`}
+            </p>
+          </div>
+        </div>
+        <div className="report-summary-grid">
+          <article className="report-summary-card">
+            <span>{t('totalEntries')}</span>
+            <strong>{summary.totalEntries}</strong>
+          </article>
+          <article className="report-summary-card is-stock-in">
+            <span>{t('stockIn')}</span>
+            <strong>{formatTotalWeight(summary.stockIn)}</strong>
+            <small>{summary.stockInEntries} {t('entries')}</small>
+          </article>
+          <article className="report-summary-card is-stock-out">
+            <span>{t('stockOut')}</span>
+            <strong>{formatTotalWeight(summary.stockOut)}</strong>
+            <small>{summary.stockOutEntries} {t('entries')}</small>
+          </article>
+          <article className="report-summary-card">
+            <span>{t('beforeDryWeight')}</span>
+            <strong>{formatTotalWeight(summary.beforeDryWeight)}</strong>
+            <small>{summary.beforeDryEntries} {t('entries')}</small>
+          </article>
+          <article className="report-summary-card">
+            <span>{t('beforeDryBags')}</span>
+            <strong>{formatTotalBags(summary.beforeDryBags)}</strong>
+          </article>
+          <article className="report-summary-card">
+            <span>{t('afterDryWeight')}</span>
+            <strong>{formatTotalWeight(summary.afterDryWeight)}</strong>
+            <small>{summary.afterDryEntries} {t('entries')}</small>
+          </article>
+          <article className="report-summary-card">
+            <span>{t('afterDryBags')}</span>
+            <strong>{formatTotalBags(summary.afterDryBags)}</strong>
+          </article>
+          <article className="report-summary-card">
+            <span>{t('dryingRatio')}</span>
+            <strong>{summary.dryingRatio == null ? 'Unavailable' : `${summary.dryingRatio.toFixed(2)}%`}</strong>
+          </article>
+        </div>
+        {filteredRecords.length ? (
+          <div className="table-wrap report-table-wrap">
+            <table className="report-transaction-table">
+              <thead>
+                <tr>
+                  <th>{t('date')}</th>
+                  <th>{t('customerName')}</th>
+                  <th>{t('roundLabel')}</th>
+                  <th>{t('beforeDryWeight')}</th>
+                  <th>{t('beforeDryBags')}</th>
+                  <th>{t('afterDryWeight')}</th>
+                  <th>{t('afterDryBags')}</th>
+                  <th>{t('movementType')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRecords.map((record) => {
+                  const isOut = isStockOutRecord(record)
+                  return (
+                    <tr key={record.id} className={isOut ? 'stock-out-row' : 'stock-in-row'}>
+                      <td>{new Date(`${getStockDate(record)}T00:00:00`).toLocaleDateString('en-GB')}</td>
+                      <td>{record.customerName || '-'}</td>
+                      <td>{getRoundNumber(record)}</td>
+                      <td>{formatWeight(record.beforeDryWeight)}</td>
+                      <td>{formatBags(record.beforeDryBags)}</td>
+                      <td>{formatWeight(record.afterDryWeight)}</td>
+                      <td>{formatBags(record.afterDryBags)}</td>
+                      <td>
+                        <span className={`movement-badge ${isOut ? 'is-stock-out' : 'is-stock-in'}`}>
+                          {isOut ? t('stockOut') : t('stockIn')}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="empty-state">{t('noReportRecords')}</p>
+        )}
+      </section>
     </section>
   )
 }

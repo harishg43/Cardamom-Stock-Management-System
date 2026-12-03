@@ -4,28 +4,26 @@ import FarmerSelect from '../components/FarmerSelect'
 const initialMovement = {
   farmerId: '',
   customerName: '',
+  customerSearch: '',
   customerPhone: '',
   stockDate: '',
   movementType: 'in',
   afterDryBags: '',
   afterDryWeight: '',
   reason: '',
-  whatsappConsent: false,
-  smsConsent: false,
 }
 
 function StockMovement({ canManage, onSubmit, farmerOptions = [], t = (value) => value }) {
   const [form, setForm] = useState(initialMovement)
-  const [allowPhoneOverride, setAllowPhoneOverride] = useState(false)
-
-  const normalizePhone = (value) => value.replace(/\D/g, '').slice(0, 10)
+  const [saving, setSaving] = useState(false)
+  const [validationMessage, setValidationMessage] = useState('')
+  const selectedCustomer = farmerOptions.find((customer) => customer.id === form.farmerId)
 
   const handleChange = (field) => (event) => {
-    const value = field === 'customerPhone' ? normalizePhone(event.target.value) : event.target.value
-    setForm((previous) => ({ ...previous, [field]: value }))
+    setForm((previous) => ({ ...previous, [field]: event.target.value }))
   }
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault()
 
     const afterDryWeight = Number(form.afterDryWeight)
@@ -34,8 +32,7 @@ function StockMovement({ canManage, onSubmit, farmerOptions = [], t = (value) =>
       afterDryBags === null ||
       (Number.isInteger(afterDryBags) && afterDryBags >= 0)
     if (
-      !form.customerName.trim() ||
-      !/^\d{10}$/.test(form.customerPhone) ||
+      !selectedCustomer ||
       !form.stockDate ||
       !Number.isFinite(afterDryWeight) ||
       afterDryWeight <= 0 ||
@@ -43,128 +40,70 @@ function StockMovement({ canManage, onSubmit, farmerOptions = [], t = (value) =>
       (afterDryBags !== null && afterDryWeight <= 0) ||
       (form.movementType === 'out' && !form.reason.trim())
     ) {
+      setValidationMessage(
+        !selectedCustomer
+          ? t('customerSelectionRequired')
+          : form.movementType === 'out' && !form.reason.trim()
+            ? t('reasonRequired')
+            : t('stockFieldsInvalid'),
+      )
       return
     }
 
-    onSubmit({
-      farmerId: form.farmerId || null,
-      customerName: form.customerName.trim(),
-      customerPhone: form.customerPhone,
-      stockDate: form.stockDate,
-      movementType: form.movementType,
-      afterDryBags,
-      afterDryWeight,
-      reason: form.reason.trim(),
-      whatsappConsent: form.whatsappConsent,
-      smsConsent: form.smsConsent,
-    })
+    setValidationMessage('')
+    setSaving(true)
+    try {
+      const saved = await onSubmit({
+        farmerId: form.farmerId,
+        customerName: selectedCustomer.name,
+        customerPhone: selectedCustomer.phone,
+        stockDate: form.stockDate,
+        movementType: form.movementType,
+        afterDryBags,
+        afterDryWeight,
+        reason: form.reason.trim(),
+      })
 
-    setForm(initialMovement)
-    setAllowPhoneOverride(false)
+      if (saved) setForm(initialMovement)
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <form className="stock-form" onSubmit={handleSubmit}>
       {!canManage ? <p className="permission-note">{t('adminOnlyStockNote')}</p> : null}
       <fieldset className="form-fieldset" disabled={!canManage}>
-        {farmerOptions.length > 0 ? (
-          <FarmerSelect
-            key={form.farmerId || 'movement-farmer'}
-            farmerOptions={farmerOptions}
-            value={form.farmerId}
-            label={t('customerName')}
-            onChange={(selected) => {
-              setAllowPhoneOverride(false)
-              setForm((previous) => ({
-                ...previous,
-                farmerId: typeof selected === 'object' ? selected.id : '',
-                customerName: typeof selected === 'object' ? selected.name : '',
-                customerPhone: typeof selected === 'object' ? selected.phone : '',
-                whatsappConsent: typeof selected === 'object' ? Boolean(selected.whatsappConsent) : false,
-                smsConsent: typeof selected === 'object' ? Boolean(selected.smsConsent) : false,
-              }))
-            }}
-            disabled={!canManage}
+        <FarmerSelect
+          farmerOptions={farmerOptions}
+          value={form.farmerId}
+          searchValue={selectedCustomer?.name ?? form.customerSearch}
+          onSearchChange={(customerSearch) => setForm((previous) => ({ ...previous, customerSearch }))}
+          label={t('customerName')}
+          placeholder={t('customerSearchPlaceholder')}
+          noResults={t('noRegisteredCustomers')}
+          mobileMissing={t('mobileNumberMissing')}
+          onChange={(selected) => {
+            const customer = typeof selected === 'object' ? selected : null
+            setForm((previous) => ({
+              ...previous,
+              farmerId: customer?.id ?? '',
+              customerName: customer?.name ?? '',
+              customerSearch: customer?.name ?? previous.customerSearch,
+              customerPhone: customer?.phone ?? '',
+            }))
+          }}
+          disabled={!canManage}
+        />
+        <label>
+          {t('phoneNumber')}
+          <input
+            type="text"
+            value={selectedCustomer?.phone ?? form.customerPhone}
+            readOnly
+            placeholder={selectedCustomer ? t('mobileNumberMissing') : t('selectCustomerPhonePrompt')}
           />
-        ) : null}
-        {farmerOptions.length === 0 ? (
-          <>
-            <label>
-              {t('customerName')}
-              <input
-                type="text"
-                value={form.customerName}
-                onChange={handleChange('customerName')}
-                placeholder={t('customerName')}
-              />
-            </label>
-            <label>
-              {t('phoneNumber')}
-              <input
-                type="text"
-                value={form.customerPhone}
-                onChange={handleChange('customerPhone')}
-                placeholder="9876543210"
-                inputMode="numeric"
-                maxLength={10}
-              />
-            </label>
-          </>
-        ) : null}
-        {farmerOptions.length > 0 ? (
-          <>
-            <label>
-              <input
-                type="checkbox"
-                checked={form.whatsappConsent}
-                onChange={(event) =>
-                  setForm((previous) => ({ ...previous, whatsappConsent: event.target.checked }))
-                }
-              />
-              WhatsApp consent
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={form.smsConsent}
-                onChange={(event) =>
-                  setForm((previous) => ({ ...previous, smsConsent: event.target.checked }))
-                }
-              />
-              SMS consent
-            </label>
-          </>
-        ) : null}
-        {farmerOptions.length > 0 ? (
-          <>
-            <label>
-              {t('phoneNumber')}
-              <input
-                type="text"
-                value={form.customerPhone}
-                onChange={handleChange('customerPhone')}
-                placeholder="9876543210"
-                inputMode="numeric"
-                maxLength={10}
-                readOnly={!allowPhoneOverride || !form.farmerId}
-              />
-            </label>
-            {form.farmerId ? (
-              <label className="phone-override-toggle">
-                <input
-                  type="checkbox"
-                  checked={allowPhoneOverride}
-                  onChange={(event) => setAllowPhoneOverride(event.target.checked)}
-                />
-                Edit this stock's phone number only
-              </label>
-            ) : null}
-          </>
-        ) : null}
-
-        {!/^\d{10}$/.test(form.customerPhone) && form.customerPhone ? (
-          <p className="auth-message">{t('phoneValidation')}</p>
-        ) : null}
+        </label>
 
         <label>
           {t('date')}
@@ -222,8 +161,9 @@ function StockMovement({ canManage, onSubmit, farmerOptions = [], t = (value) =>
         </fieldset>
 
         <div className="actions">
-          <button type="submit">{t('submitMovement')}</button>
+          <button type="submit" disabled={saving}>{saving ? t('saving') : t('submitMovement')}</button>
         </div>
+        {validationMessage ? <p className="auth-message" role="alert">{validationMessage}</p> : null}
       </fieldset>
     </form>
   )

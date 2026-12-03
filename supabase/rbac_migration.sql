@@ -214,7 +214,7 @@ where exists (
   from public.profiles p
   where p.phone = b.phone
     and p.active = true
-);m
+);
 
 create or replace function public.current_profile_role()
 returns text
@@ -467,20 +467,21 @@ create policy stocks_read_isolated on public.stocks
 for select to authenticated using (
   public.is_super_admin()
   or (
-    public.current_profile_role() = 'ADMIN'
+    upper(coalesce(public.current_profile_role(), '')) = 'ADMIN'
     and (
       admin_id = auth.uid()
-      or created_by = auth.uid()
-      or user_id = auth.uid()
+      or exists (
+        select 1
+        from public.profiles customer
+        where customer.id = coalesce(stocks.owner_id, stocks.user_id)
+          and upper(coalesce(customer.role, '')) = 'USER'
+          and customer.created_by = auth.uid()
+      )
     )
   )
   or (
-    public.current_profile_role() = 'USER'
-    and (
-      owner_id = auth.uid()
-      or user_id = auth.uid()
-      or created_by = auth.uid()
-    )
+    upper(coalesce(public.current_profile_role(), '')) = 'USER'
+    and coalesce(owner_id, user_id) = auth.uid()
   )
 );
 

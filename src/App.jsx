@@ -1,10 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppLauncher } from '@capacitor/app-launcher'
+import { Capacitor } from '@capacitor/core'
 import './App.css'
 import AddStock from './pages/AddStock'
 import StockMovement from './pages/StockMovement'
 import StockList from './pages/StockList'
+import FarmerSelect from './components/FarmerSelect'
 import ReportsPage from './components/ReportsPage'
+import {
+  getCustomerRounds,
+  getNextCustomerRoundNumber,
+  getOpenCustomerRound,
+} from './services/customerRounds'
+import {
+  getAggregateDryingRatio,
+  getDryingRatio,
+  getDryingRatioTotals,
+  formatDryingRatio,
+} from './services/dryingRatio'
+import {
+  getStockCustomerId,
+  getStockCustomerKey,
+  isStockOwnedByCustomer,
+} from './services/customerStockScope'
 import { isSupabaseConfigured, supabase } from './services/supabaseClient'
+import { buildWhatsAppMessage, normalizeIndianWhatsAppPhone } from './services/whatsapp'
 
 const translations = {
   en: {
@@ -84,6 +104,13 @@ const translations = {
     addCardamomStock: 'Add Cardamom Stock',
     adminOnlyStockNote: 'Only admin can add or edit stock records.',
     customerName: 'Customer Name',
+    customerSearchPlaceholder: 'Search customers by name',
+    noRegisteredCustomers: 'No matching registered customers',
+    mobileNumberMissing: 'Mobile number not registered',
+    selectCustomerPhonePrompt: 'Select a customer to display their mobile number',
+    customerSelectionRequired: 'Select a registered customer before saving.',
+    customerLoadFailed: 'Unable to load registered customers',
+    stockFieldsInvalid: 'Check the date, bag counts, and weights.',
     phoneValidation: 'Phone number must be exactly 10 digits.',
     date: 'Date',
     beforeDryWeight: 'Before Dry Weight (kg)',
@@ -91,8 +118,15 @@ const translations = {
     dryedRatio: 'Dryed Ratio',
     updateStock: 'Update Stock',
     saveStock: 'Save Stock',
+    saving: 'Saving...',
+    transactionSaved: 'Transaction saved successfully!',
+    sendWhatsAppNotification: 'Send WhatsApp Notification',
+    whatsAppManualSendNote: 'WhatsApp opens with a prepared message. Send it manually; delivery is not confirmed.',
+    whatsAppMobileInvalid: 'This customer has no valid Indian mobile number. Add or correct it in their registered profile before using WhatsApp.',
+    whatsAppOpenFailed: 'WhatsApp could not be opened. Check your browser or device link settings and try again.',
     cancel: 'Cancel',
     noStockRecords: 'No stock records yet. Add your first entry above.',
+    noVisibleStockRows: 'No stock rows are visible for this account. If rows exist in Supabase, check the stock read policy and customer ownership links.',
     beforeDryColumn: 'Before Dry (kg)',
     afterDryColumn: 'After Dry (kg)',
     availableStockColumn: 'Available Stock (kg)',
@@ -121,7 +155,13 @@ const translations = {
     startRound: 'Start Round',
     finishOpenRound: 'Finish Open Round',
     roundLabel: 'Round',
+    customerRoundStatus: 'Customer Round Status',
+    noRoundStarted: 'Not started',
     nextRound: 'Next Round',
+    searchCustomer: 'Search and select customer',
+    noMatchingCustomers: 'No matching registered customers',
+    mobileNumberNotRegistered: 'Mobile number not registered',
+    selectCustomerToSeePhone: 'Select a customer to show their phone number',
     roundStatus: 'Status',
     roundOpen: 'Open',
     roundFinished: 'Finished',
@@ -132,9 +172,11 @@ const translations = {
     period: 'Period',
     noRoundReports: 'No round reports yet. Start the first round.',
     roundSetupMissing: 'Round report setup missing: run SQL to create public.stock_rounds table.',
+    roundCustomerMigrationPending: 'Customer-specific rounds migration is required. Apply supabase/customer_rounds_and_stock_report_migration.sql.',
     finishDateMustBeAfterStart: 'Finish date must be on or after start date.',
     openRoundExists: 'Finish the current open round before starting a new one.',
     noOpenRoundToFinish: 'No open round found to finish.',
+    roundNoLongerAvailable: 'The selected round is no longer available. Reload the round history and try again.',
     roundSaved: 'Round started successfully.',
     roundFinishedSuccess: 'Round finished successfully.',
     saveReportDates: 'Save Report Dates',
@@ -143,7 +185,44 @@ const translations = {
     reportsDeleted: 'Reports deleted successfully.',
     reportPersonName: 'Report Person Name',
     reportPersonPhone: 'Report Person Phone',
-    reportPersonRequired: 'Select person phone to view or manage round reports.',
+    reportCustomer: 'Customer',
+    allPermittedCustomers: 'All permitted customers',
+    reportPdfTitle: 'PDF reports',
+    reportPdfHelp: 'Choose a report type and date range. Select a customer to limit the PDF to that customer; otherwise it includes only records available to your account.',
+    reportType: 'Report type',
+    stockType: 'Stock type',
+    allStock: 'All stock',
+    dailyStockReport: 'Daily stock report',
+    weeklyStockReport: 'Weekly stock report',
+    monthlyStockReport: 'Monthly stock report',
+    customDateRangeReport: 'Custom date range report',
+    farmerWiseStockReport: 'Customer-wise stock report',
+    stockInReport: 'Stock In report',
+    stockOutReport: 'Stock Out report',
+    completeStockReport: 'Complete stock report',
+    generatePdf: 'Generate PDF',
+    reportDataScope: 'Report scope',
+    reportScopeAllHelp: 'All records available to your account are included.',
+    reportScopeCustomerHelp: 'Only this customer’s records will be included.',
+    reportAccessNote: 'Your {role} access controls which records are available to these reports.',
+    reportInvalidDates: 'Choose a valid start and end date.',
+    reportDateOrder: 'The start date must be on or before the end date.',
+    reportRound: 'Round',
+    allRounds: 'All rounds',
+    allHistory: 'All history',
+    reportResults: 'Report results',
+    beforeDryBags: 'Before Dry Bags',
+    afterDryBags: 'After Dry Bags',
+    dryingRatio: 'Drying Ratio',
+    entries: 'entries',
+    noReportRecords: 'No stock records found for the selected filters.',
+    selectedRoundUnavailable: 'The selected round is no longer available. Refresh the report and try again.',
+    pdfDownloadStarted: 'PDF download started.',
+    pdfDownloadFailed: 'PDF download failed: {error}',
+    roundSetupHelp: 'Each customer has an independent round sequence. Select a customer to start or finish only their round.',
+    roundReady: 'Ready for next round',
+    selectedCustomerUnavailable: 'The selected customer is no longer available. Refresh the customer list and try again.',
+    reportPersonRequired: 'Select a registered customer to view or manage round reports.',
     liveReport: 'Live Report',
     liveReportFor: 'Live report for',
     liveRoundPeriod: 'Round Period',
@@ -297,6 +376,13 @@ const translations = {
     addCardamomStock: 'ஏலக்காய் சரக்கு சேர்',
     adminOnlyStockNote: 'நிர்வாகி மட்டுமே சரக்கு பதிவுகளை சேர்க்கலாம் அல்லது திருத்தலாம்.',
     customerName: 'வாடிக்கையாளர் பெயர்',
+    customerSearchPlaceholder: 'பெயரால் வாடிக்கையாளர்களைத் தேடுங்கள்',
+    noRegisteredCustomers: 'பொருந்தும் பதிவு செய்யப்பட்ட வாடிக்கையாளர்கள் இல்லை',
+    mobileNumberMissing: 'மொபைல் எண் பதிவு செய்யப்படவில்லை',
+    selectCustomerPhonePrompt: 'மொபைல் எண்ணைக் காண வாடிக்கையாளரைத் தேர்ந்தெடுக்கவும்',
+    customerSelectionRequired: 'சேமிப்பதற்கு முன் பதிவு செய்யப்பட்ட வாடிக்கையாளரைத் தேர்ந்தெடுக்கவும்.',
+    customerLoadFailed: 'பதிவு செய்யப்பட்ட வாடிக்கையாளர்களை ஏற்ற முடியவில்லை',
+    stockFieldsInvalid: 'தேதி, பை எண்ணிக்கை மற்றும் எடைகளைச் சரிபார்க்கவும்.',
     phoneValidation: 'தொலைபேசி எண் சரியாக 10 இலக்கங்களாக இருக்க வேண்டும்.',
     date: 'தேதி',
     beforeDryWeight: 'உலர்முன் எடை (கிகி)',
@@ -304,8 +390,15 @@ const translations = {
     dryedRatio: 'உலர் விகிதம்',
     updateStock: 'சரக்கு புதுப்பி',
     saveStock: 'சரக்கு சேமி',
+    saving: 'சேமிக்கிறது...',
+    transactionSaved: 'பரிவர்த்தனை வெற்றிகரமாக சேமிக்கப்பட்டது!',
+    sendWhatsAppNotification: 'WhatsApp அறிவிப்பை அனுப்பு',
+    whatsAppManualSendNote: 'தயார் செய்யப்பட்ட செய்தியுடன் WhatsApp திறக்கும். நீங்களே அனுப்பவும்; அது சென்றடைந்தது உறுதிப்படுத்தப்படாது.',
+    whatsAppMobileInvalid: 'இந்த வாடிக்கையாளருக்கு சரியான இந்திய மொபைல் எண் இல்லை. WhatsApp பயன்படுத்த, அவர்களின் பதிவு செய்யப்பட்ட சுயவிவரத்தில் எண்ணைச் சேர்க்கவும் அல்லது திருத்தவும்.',
+    whatsAppOpenFailed: 'WhatsApp-ஐ திறக்க முடியவில்லை. உலாவி அல்லது சாதன இணைப்பு அமைப்புகளைச் சரிபார்த்து மீண்டும் முயற்சிக்கவும்.',
     cancel: 'ரத்துசெய்',
     noStockRecords: 'இன்னும் சரக்கு பதிவுகள் இல்லை. மேலே உங்கள் முதல் பதிவை சேர்க்கவும்.',
+    noVisibleStockRows: 'இந்தக் கணக்கிற்கு சரக்கு பதிவுகள் தெரியவில்லை. Supabase-ல் பதிவுகள் இருந்தால், stock read policy மற்றும் வாடிக்கையாளர் இணைப்புகளைச் சரிபார்க்கவும்.',
     beforeDryColumn: 'உலர்முன் (கிகி)',
     afterDryColumn: 'உலர்பின் (கிகி)',
     availableStockColumn: 'கிடைக்கும் சரக்கு (கிகி)',
@@ -334,7 +427,13 @@ const translations = {
     startRound: 'சுற்றை தொடங்கு',
     finishOpenRound: 'திறந்த சுற்றை முடி',
     roundLabel: 'சுற்று',
+    customerRoundStatus: 'வாடிக்கையாளர் சுற்று நிலை',
+    noRoundStarted: 'தொடங்கப்படவில்லை',
     nextRound: 'அடுத்த சுற்று',
+    searchCustomer: 'வாடிக்கையாளரைத் தேடி தேர்ந்தெடுக்கவும்',
+    noMatchingCustomers: 'பதிவுசெய்யப்பட்ட வாடிக்கையாளர்கள் இல்லை',
+    mobileNumberNotRegistered: 'மொபைல் எண் பதிவு செய்யப்படவில்லை',
+    selectCustomerToSeePhone: 'தொலைபேசி எண்ணைக் காண வாடிக்கையாளரைத் தேர்ந்தெடுக்கவும்',
     roundStatus: 'நிலை',
     roundOpen: 'திறந்தது',
     roundFinished: 'முடிந்தது',
@@ -344,14 +443,43 @@ const translations = {
     period: 'காலம்',
     noRoundReports: 'இன்னும் சுற்று அறிக்கைகள் இல்லை. முதல் சுற்றை தொடங்கவும்.',
     roundSetupMissing: 'சுற்று அறிக்கை அமைப்பு இல்லை: public.stock_rounds அட்டவணையை உருவாக்க SQL இயக்கவும்.',
+    roundCustomerMigrationPending: 'வாடிக்கையாளர்-தனி சுற்று மாற்றம் தேவை. supabase/customer_rounds_and_stock_report_migration.sql-ஐ இயக்கவும்.',
     finishDateMustBeAfterStart: 'முடிவு தேதி தொடக்க தேதியுடன் சமமாக அல்லது அதற்குப் பிறகு இருக்க வேண்டும்.',
     openRoundExists: 'புதிய சுற்றை தொடங்குவதற்கு முன் தற்போதைய திறந்த சுற்றை முடிக்கவும்.',
     noOpenRoundToFinish: 'முடிக்க திறந்த சுற்று இல்லை.',
+    roundNoLongerAvailable: 'தேர்ந்தெடுக்கப்பட்ட சுற்று இனி கிடைக்கவில்லை. சுற்று வரலாற்றைப் புதுப்பித்து மீண்டும் முயற்சிக்கவும்.',
     roundSaved: 'சுற்று வெற்றிகரமாக தொடங்கப்பட்டது.',
     roundFinishedSuccess: 'சுற்று வெற்றிகரமாக முடிக்கப்பட்டது.',
     reportPersonName: 'அறிக்கை நபர் பெயர்',
     reportPersonPhone: 'அறிக்கை நபர் தொலைபேசி',
-    reportPersonRequired: 'சுற்று அறிக்கைகளைப் பார்க்க அல்லது நிர்வகிக்க நபர் தொலைபேசியைத் தேர்ந்தெடுக்கவும்.',
+    reportCustomer: 'வாடிக்கையாளர்',
+    allPermittedCustomers: 'அனுமதிக்கப்பட்ட அனைத்து வாடிக்கையாளர்களும்',
+    reportPdfTitle: 'PDF அறிக்கைகள்',
+    reportPdfHelp: 'அறிக்கை வகை மற்றும் தேதிகளைத் தேர்ந்தெடுக்கவும். குறிப்பிட்ட வாடிக்கையாளரின் பதிவுகளை மட்டும் சேர்க்க அவரைத் தேர்ந்தெடுக்கவும்; இல்லையெனில் உங்கள் கணக்கிற்கு அனுமதிக்கப்பட்ட பதிவுகள் மட்டும் சேர்க்கப்படும்.',
+    reportType: 'அறிக்கை வகை',
+    stockType: 'சரக்கு வகை',
+    allStock: 'அனைத்து சரக்கு பதிவுகள்',
+    dailyStockReport: 'தினசரி சரக்கு அறிக்கை',
+    weeklyStockReport: 'வாராந்திர சரக்கு அறிக்கை',
+    monthlyStockReport: 'மாதாந்திர சரக்கு அறிக்கை',
+    customDateRangeReport: 'தனிப்பயன் தேதி வரம்பு அறிக்கை',
+    farmerWiseStockReport: 'வாடிக்கையாளர் வாரியான சரக்கு அறிக்கை',
+    stockInReport: 'சரக்கு வரவு அறிக்கை',
+    stockOutReport: 'சரக்கு வெளியேற்ற அறிக்கை',
+    completeStockReport: 'முழுமையான சரக்கு அறிக்கை',
+    generatePdf: 'PDF உருவாக்கு',
+    reportDataScope: 'அறிக்கை வரம்பு',
+    reportScopeAllHelp: 'உங்கள் கணக்கிற்கு அனுமதிக்கப்பட்ட அனைத்து பதிவுகளும் சேர்க்கப்படும்.',
+    reportScopeCustomerHelp: 'இந்த வாடிக்கையாளரின் பதிவுகள் மட்டும் சேர்க்கப்படும்.',
+    reportAccessNote: 'இந்த அறிக்கைகளில் எந்த பதிவுகள் கிடைக்கும் என்பதை உங்கள் {role} அணுகல் கட்டுப்படுத்துகிறது.',
+    reportInvalidDates: 'சரியான தொடக்க மற்றும் முடிவு தேதிகளைத் தேர்ந்தெடுக்கவும்.',
+    reportDateOrder: 'தொடக்க தேதி முடிவு தேதிக்கு முன் அல்லது அதே நாளாக இருக்க வேண்டும்.',
+    pdfDownloadStarted: 'PDF பதிவிறக்கம் தொடங்கியது.',
+    pdfDownloadFailed: 'PDF பதிவிறக்கம் தோல்வியடைந்தது: {error}',
+    roundSetupHelp: 'ஒவ்வொரு வாடிக்கையாளருக்கும் தனித்தனி சுற்று வரிசை உண்டு. ஒருவரின் சுற்றை தொடங்க அல்லது முடிக்க அவரைத் தேர்ந்தெடுக்கவும்.',
+    roundReady: 'அடுத்த சுற்றுக்கு தயார்',
+    selectedCustomerUnavailable: 'தேர்ந்தெடுக்கப்பட்ட வாடிக்கையாளர் தற்போது இல்லை. பட்டியலைப் புதுப்பித்து மீண்டும் முயற்சிக்கவும்.',
+    reportPersonRequired: 'சுற்று அறிக்கைகளைப் பார்க்க அல்லது நிர்வகிக்க பதிவுசெய்யப்பட்ட வாடிக்கையாளரைத் தேர்ந்தெடுக்கவும்.',
     saveReportDates: 'அறிக்கை தேதிகளை சேமி',
     reportDatesUpdated: 'அறிக்கை தேதிகள் வெற்றிகரமாக புதுப்பிக்கப்பட்டன.',
     deleteAllReports: 'அனைத்து அறிக்கைகளையும் நீக்கு',
@@ -501,6 +629,13 @@ const translations = {
     addCardamomStock: 'ഏലക്കായ് സ്‌റ്റോക്ക് ചേർക്കുക',
     adminOnlyStockNote: 'അഡ്മിന് മാത്രമേ സ്‌റ്റോക്ക് രേഖകൾ ചേർക്കാനോ എഡിറ്റ് ചെയ്യാനോ കഴിയൂ.',
     customerName: 'ഉപഭോക്തൃ പേര്',
+    customerSearchPlaceholder: 'പേര് ഉപയോഗിച്ച് ഉപഭോക്താക്കളെ തിരയുക',
+    noRegisteredCustomers: 'പൊരുത്തപ്പെടുന്ന രജിസ്റ്റർ ചെയ്ത ഉപഭോക്താക്കളില്ല',
+    mobileNumberMissing: 'മൊബൈൽ നമ്പർ രജിസ്റ്റർ ചെയ്തിട്ടില്ല',
+    selectCustomerPhonePrompt: 'മൊബൈൽ നമ്പർ കാണാൻ ഒരു ഉപഭോക്താവിനെ തിരഞ്ഞെടുക്കുക',
+    customerSelectionRequired: 'സേവ് ചെയ്യുന്നതിന് മുമ്പ് രജിസ്റ്റർ ചെയ്ത ഉപഭോക്താവിനെ തിരഞ്ഞെടുക്കുക.',
+    customerLoadFailed: 'രജിസ്റ്റർ ചെയ്ത ഉപഭോക്താക്കളെ ലോഡ് ചെയ്യാനായില്ല',
+    stockFieldsInvalid: 'തീയതി, ചാക്കുകളുടെ എണ്ണം, ഭാരം എന്നിവ പരിശോധിക്കുക.',
     phoneValidation: 'ഫോൺ നമ്പർ കൃത്യം 10 അക്കങ്ങളായിരിക്കണം.',
     date: 'തീയതി',
     beforeDryWeight: 'ഉണക്കുന്നതിന് മുൻപ് ഭാരം (കിലോ)',
@@ -508,8 +643,15 @@ const translations = {
     dryedRatio: 'ഉണക്കൽ അനുപാതം',
     updateStock: 'സ്‌റ്റോക്ക് അപ്‌ഡേറ്റ് ചെയ്യുക',
     saveStock: 'സ്‌റ്റോക്ക് സേവ് ചെയ്യുക',
+    saving: 'സേവ് ചെയ്യുന്നു...',
+    transactionSaved: 'ഇടപാട് വിജയകരമായി സേവ് ചെയ്തു!',
+    sendWhatsAppNotification: 'WhatsApp അറിയിപ്പ് അയയ്ക്കുക',
+    whatsAppManualSendNote: 'തയ്യാറാക്കിയ സന്ദേശത്തോടെ WhatsApp തുറക്കും. നിങ്ങൾ തന്നെ അയയ്ക്കുക; സന്ദേശം ലഭിച്ചതായി സ്ഥിരീകരിക്കില്ല.',
+    whatsAppMobileInvalid: 'ഈ ഉപഭോക്താവിന് സാധുവായ ഇന്ത്യൻ മൊബൈൽ നമ്പർ ഇല്ല. WhatsApp ഉപയോഗിക്കുന്നതിന് രജിസ്റ്റർ ചെയ്ത പ്രൊഫൈലിൽ നമ്പർ ചേർക്കുകയോ ശരിയാക്കുകയോ ചെയ്യുക.',
+    whatsAppOpenFailed: 'WhatsApp തുറക്കാനായില്ല. ബ്രൗസർ അല്ലെങ്കിൽ ഉപകരണ ലിങ്ക് ക്രമീകരണങ്ങൾ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.',
     cancel: 'റദ്ദാക്കുക',
     noStockRecords: 'ഇതുവരെ സ്‌റ്റോക്ക് രേഖകൾ ഇല്ല. മുകളിൽ ആദ്യ എൻട്രി ചേർക്കുക.',
+    noVisibleStockRows: 'ഈ അക്കൗണ്ടിൽ സ്‌റ്റോക്ക് രേഖകൾ കാണുന്നില്ല. Supabase-ൽ രേഖകളുണ്ടെങ്കിൽ stock read policy-യും ഉപഭോക്തൃ ലിങ്കുകളും പരിശോധിക്കുക.',
     beforeDryColumn: 'ഉണക്കുമുൻ (കിലോ)',
     afterDryColumn: 'ഉണക്കിയ (കിലോ)',
     availableStockColumn: 'ലഭ്യമായ സ്‌റ്റോക്ക് (കിലോ)',
@@ -538,7 +680,13 @@ const translations = {
     startRound: 'റൗണ്ട് ആരംഭിക്കുക',
     finishOpenRound: 'തുറന്ന റൗണ്ട് പൂർത്തിയാക്കുക',
     roundLabel: 'റൗണ്ട്',
+    customerRoundStatus: 'ഉപഭോക്തൃ റൗണ്ട് നില',
+    noRoundStarted: 'ആരംഭിച്ചിട്ടില്ല',
     nextRound: 'അടുത്ത റൗണ്ട്',
+    searchCustomer: 'ഉപഭോക്താവിനെ തിരഞ്ഞെടുത്തുക',
+    noMatchingCustomers: 'രജിസ്റ്റർ ചെയ്ത ഉപഭോക്താക്കളൊന്നും കണ്ടെത്തിയില്ല',
+    mobileNumberNotRegistered: 'മൊബൈൽ നമ്പർ രജിസ്റ്റർ ചെയ്തിട്ടില്ല',
+    selectCustomerToSeePhone: 'ഫോൺ നമ്പർ കാണാൻ ഉപഭോക്താവിനെ തിരഞ്ഞെടുക്കുക',
     roundStatus: 'നില',
     roundOpen: 'തുറന്നു',
     roundFinished: 'പൂർത്തിയായി',
@@ -548,14 +696,43 @@ const translations = {
     period: 'കാലയളവ്',
     noRoundReports: 'ഇതുവരെ റൗണ്ട് റിപ്പോർട്ടുകൾ ഇല്ല. ആദ്യ റൗണ്ട് ആരംഭിക്കുക.',
     roundSetupMissing: 'റൗണ്ട് റിപ്പോർട്ട് ക്രമീകരണം ലഭ്യമല്ല: public.stock_rounds പട്ടിക സൃഷ്ടിക്കാൻ SQL പ്രവർത്തിപ്പിക്കുക.',
+    roundCustomerMigrationPending: 'ഉപഭോക്താവിന് പ്രത്യേക റൗണ്ട് മൈഗ്രേഷൻ ആവശ്യമാണ്. supabase/customer_rounds_and_stock_report_migration.sql പ്രയോഗിക്കുക.',
     finishDateMustBeAfterStart: 'അവസാന തീയതി ആരംഭ തീയതിയേക്കാൾ ശേഷം അല്ലെങ്കിൽ അതേ ദിവസം ആയിരിക്കണം.',
     openRoundExists: 'പുതിയ റൗണ്ട് ആരംഭിക്കാൻ മുമ്പ് നിലവിലെ തുറന്ന റൗണ്ട് പൂർത്തിയാക്കുക.',
     noOpenRoundToFinish: 'പൂർത്തിയാക്കാൻ തുറന്ന റൗണ്ട് ഇല്ല.',
+    roundNoLongerAvailable: 'തിരഞ്ഞെടുത്ത റൗണ്ട് ഇനി ലഭ്യമല്ല. റൗണ്ട് ചരിത്രം പുതുക്കി വീണ്ടും ശ്രമിക്കുക.',
     roundSaved: 'റൗണ്ട് വിജയകരമായി ആരംഭിച്ചു.',
     roundFinishedSuccess: 'റൗണ്ട് വിജയകരമായി പൂർത്തിയാക്കി.',
     reportPersonName: 'റിപ്പോർട്ട് വ്യക്തിയുടെ പേര്',
     reportPersonPhone: 'റിപ്പോർട്ട് വ്യക്തിയുടെ ഫോൺ',
-    reportPersonRequired: 'റൗണ്ട് റിപ്പോർട്ടുകൾ കാണാനോ നിയന്ത്രിക്കാനോ വ്യക്തിയുടെ ഫോൺ തിരഞ്ഞെടുക്കുക.',
+    reportCustomer: 'ഉപഭോക്താവ്',
+    allPermittedCustomers: 'അനുവദിച്ച എല്ലാ ഉപഭോക്താക്കളും',
+    reportPdfTitle: 'PDF റിപ്പോർട്ടുകൾ',
+    reportPdfHelp: 'റിപ്പോർട്ട് തരവും തീയതി പരിധിയും തിരഞ്ഞെടുക്കുക. ഒരു ഉപഭോക്താവിന്റെ മാത്രം രേഖകൾക്കായി അവരെ തിരഞ്ഞെടുക്കുക; അല്ലെങ്കിൽ നിങ്ങളുടെ അക്കൗണ്ടിന് അനുമതിയുള്ള രേഖകൾ മാത്രം ഉൾപ്പെടും.',
+    reportType: 'റിപ്പോർട്ട് തരം',
+    stockType: 'സ്റ്റോക്ക് തരം',
+    allStock: 'എല്ലാ സ്റ്റോക്കും',
+    dailyStockReport: 'ദൈനംദിന സ്റ്റോക്ക് റിപ്പോർട്ട്',
+    weeklyStockReport: 'ആഴ്ചയിലെ സ്റ്റോക്ക് റിപ്പോർട്ട്',
+    monthlyStockReport: 'മാസ സ്റ്റോക്ക് റിപ്പോർട്ട്',
+    customDateRangeReport: 'ഇഷ്ടാനുസൃത തീയതി റിപ്പോർട്ട്',
+    farmerWiseStockReport: 'ഉപഭോക്തൃ അടിസ്ഥാനത്തിലുള്ള സ്റ്റോക്ക് റിപ്പോർട്ട്',
+    stockInReport: 'സ്റ്റോക്ക് ഇൻ റിപ്പോർട്ട്',
+    stockOutReport: 'സ്റ്റോക്ക് ഔട്ട് റിപ്പോർട്ട്',
+    completeStockReport: 'പൂർണ്ണ സ്റ്റോക്ക് റിപ്പോർട്ട്',
+    generatePdf: 'PDF സൃഷ്ടിക്കുക',
+    reportDataScope: 'റിപ്പോർട്ട് പരിധി',
+    reportScopeAllHelp: 'നിങ്ങളുടെ അക്കൗണ്ടിന് അനുമതിയുള്ള എല്ലാ രേഖകളും ഉൾപ്പെടും.',
+    reportScopeCustomerHelp: 'ഈ ഉപഭോക്താവിന്റെ രേഖകൾ മാത്രം ഉൾപ്പെടും.',
+    reportAccessNote: 'ഈ റിപ്പോർട്ടുകളിൽ ലഭ്യമാകുന്ന രേഖകൾ നിങ്ങളുടെ {role} പ്രവേശനാവകാശം നിയന്ത്രിക്കുന്നു.',
+    reportInvalidDates: 'ശരിയായ ആരംഭ, അവസാന തീയതികൾ തിരഞ്ഞെടുക്കുക.',
+    reportDateOrder: 'ആരംഭ തീയതി അവസാന തീയതിക്ക് മുമ്പോ അതേ ദിവസമോ ആയിരിക്കണം.',
+    pdfDownloadStarted: 'PDF ഡൗൺലോഡ് ആരംഭിച്ചു.',
+    pdfDownloadFailed: 'PDF ഡൗൺലോഡ് പരാജയപ്പെട്ടു: {error}',
+    roundSetupHelp: 'ഓരോ ഉപഭോക്താവിനും സ്വതന്ത്ര റൗണ്ട് ക്രമമുണ്ട്. അവരുടെ റൗണ്ട് ആരംഭിക്കാനോ പൂർത്തിയാക്കാനോ ഉപഭോക്താവിനെ തിരഞ്ഞെടുക്കുക.',
+    roundReady: 'അടുത്ത റൗണ്ടിന് തയ്യാറാണ്',
+    selectedCustomerUnavailable: 'തിരഞ്ഞെടുത്ത ഉപഭോക്താവ് ഇപ്പോൾ ലഭ്യമല്ല. പട്ടിക പുതുക്കി വീണ്ടും ശ്രമിക്കുക.',
+    reportPersonRequired: 'റൗണ്ട് റിപ്പോർട്ടുകൾ കാണാനോ നിയന്ത്രിക്കാനോ രജിസ്റ്റർ ചെയ്ത ഉപഭോക്താവിനെ തിരഞ്ഞെടുക്കുക.',
     saveReportDates: 'റിപ്പോർട്ട് തീയതികൾ സേവ് ചെയ്യുക',
     reportDatesUpdated: 'റിപ്പോർട്ട് തീയതികൾ വിജയകരമായി പുതുക്കി.',
     deleteAllReports: 'എല്ലാ റിപ്പോർട്ടുകളും നീക്കം ചെയ്യുക',
@@ -639,11 +816,6 @@ function App() {
   const [language, setLanguageState] = useState(getStoredLanguage)
   const t = (key) => translations[language]?.[key] ?? translations.en[key] ?? key
 
-  const formatRatio = (value) => {
-    const fixed = value.toFixed(3)
-    return fixed.endsWith('0') ? fixed.slice(0, -1) : fixed
-  }
-
   const normalizePersonName = (value) => {
     const name = String(value ?? '').trim().replace(/\s+/g, ' ')
     if (/^sunny$/i.test(name)) {
@@ -661,8 +833,12 @@ function App() {
     return Array.from(variants)
   }
 
-  const isStockOutRecord = (item) =>
-    Boolean(String(item?.stockReason ?? '').trim()) || Number(item?.afterDryWeight ?? 0) < 0
+  const isStockOutRecord = (item) => {
+    if (item?.movementType === 'in' || item?.movementType === 'out') {
+      return item.movementType === 'out'
+    }
+    return Boolean(String(item?.stockReason ?? '').trim()) || Number(item?.afterDryWeight ?? 0) < 0
+  }
 
   const getSignedMovementQuantity = (item) => {
     const quantity = Math.abs(Number(item?.afterDryWeight ?? 0))
@@ -670,8 +846,10 @@ function App() {
   }
 
   const [stocks, setStocks] = useState([])
+  const [stocksUserId, setStocksUserId] = useState(null)
   const [editId, setEditId] = useState(null)
   const [user, setUser] = useState(null)
+  const authenticatedUserIdRef = useRef(null)
   const setLanguage = useCallback((nextLanguage) => {
     const normalizedLanguage = ['en', 'ta', 'ml'].includes(nextLanguage)
       ? nextLanguage
@@ -720,7 +898,11 @@ function App() {
   const [deleteUserLoading, setDeleteUserLoading] = useState(false)
   const [dbMessage, setDbMessage] = useState('')
   const [dbLoading, setDbLoading] = useState(false)
+  const [pendingNotification, setPendingNotification] = useState(null)
+  const [notificationError, setNotificationError] = useState('')
+  const [customerLoadError, setCustomerLoadError] = useState('')
   const [hasStockReasonColumn, setHasStockReasonColumn] = useState(true)
+  const [hasMovementTypeColumn, setHasMovementTypeColumn] = useState(true)
 
   const [searchTerm, setSearchTerm] = useState('')
   const [fromDate, setFromDate] = useState('')
@@ -733,11 +915,10 @@ function App() {
   const [stockOpsView, setStockOpsView] = useState('movement')
   const [rounds, setRounds] = useState([])
   const [roundEditId, setRoundEditId] = useState(null)
-  const [roundForm, setRoundForm] = useState({ startDate: '', finishDate: '', roundNumber: '' })
-  const [reportPerson, setReportPerson] = useState({ name: '', phone: '' })
+  const [roundForm, setRoundForm] = useState({ startDate: '', finishDate: '' })
+  const [reportPerson, setReportPerson] = useState({ id: '', name: '' })
   const [roundMessage, setRoundMessage] = useState('')
   const [roundLoading, setRoundLoading] = useState(false)
-  const [hasRoundNumberColumn, setHasRoundNumberColumn] = useState(true)
 
   const userRole = useMemo(() => {
     if (!user) {
@@ -763,6 +944,7 @@ function App() {
     const bootstrap = async () => {
       const { data } = await supabase.auth.getSession()
       if (isMounted) {
+        authenticatedUserIdRef.current = data.session?.user?.id ?? null
         setUser(data.session?.user ?? null)
       }
     }
@@ -770,6 +952,7 @@ function App() {
     bootstrap()
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      authenticatedUserIdRef.current = session?.user?.id ?? null
       setUser(session?.user ?? null)
 
       if (!session?.user) {
@@ -788,6 +971,7 @@ function App() {
     if (!supabase || !user) {
       setProfile(null)
       setManagedAccounts([])
+      setCustomerLoadError('')
       return
     }
 
@@ -818,7 +1002,7 @@ function App() {
 
       let accountsQuery = supabase
         .from('profiles')
-        .select('id,name,phone,role,active,created_by,whatsapp_consent,sms_consent')
+        .select('id,name,phone,role,active,created_by')
         .order('name', { ascending: true })
 
       if (ownProfile?.role === 'ADMIN') {
@@ -827,8 +1011,12 @@ function App() {
 
       const { data: accounts, error: accountsError } = await accountsQuery
 
-      if (!accountsError) {
+      if (accountsError) {
+        setManagedAccounts([])
+        setCustomerLoadError(`${t('customerLoadFailed')}: ${accountsError.message}`)
+      } else {
         setManagedAccounts(accounts ?? [])
+        setCustomerLoadError('')
       }
     }
 
@@ -837,6 +1025,7 @@ function App() {
 
   const mapDbRowToStock = (row) => ({
     id: row.id,
+    roundId: row.round_id ?? null,
     farmerId: row.owner_id ?? row.user_id ?? '',
     customerName: normalizePersonName(row.customer_name),
     customerPhone: row.customer_phone ?? '',
@@ -845,9 +1034,13 @@ function App() {
     beforeDryWeight: row.before_dry_weight == null ? null : Number(row.before_dry_weight),
     afterDryBags: row.after_dry_bags == null ? null : Number(row.after_dry_bags),
     afterDryWeight: row.after_dry_weight == null ? null : Number(row.after_dry_weight),
-    dryingRatio: Number(row.drying_ratio),
+    dryingRatio: getDryingRatio(row.before_dry_weight, row.after_dry_weight),
     availableStock: Number(row.available_stock),
     stockReason: row.stock_reason ?? '',
+    movementType: row.movement_type ??
+      (Boolean(String(row.stock_reason ?? '').trim()) || Number(row.after_dry_weight ?? 0) < 0
+        ? 'out'
+        : 'in'),
     userId: row.user_id ?? '',
     ownerId: row.owner_id ?? '',
     adminId: row.admin_id ?? '',
@@ -856,26 +1049,64 @@ function App() {
 
   const loadStocks = useCallback(async () => {
     if (!supabase || !user) {
-      return
+      return false
+    }
+
+    const requestIsCurrent = () => authenticatedUserIdRef.current === user.id
+    if (!requestIsCurrent()) return false
+
+    const filterStocksForCurrentCustomer = (query, legacySchema = false) => {
+      if (String(profile?.role ?? '').toUpperCase() !== 'USER') return query
+      if (legacySchema) return query.eq('user_id', user.id)
+      return query.or(`owner_id.eq.${user.id},and(owner_id.is.null,user_id.eq.${user.id})`)
     }
 
     setDbLoading(true)
     setDbMessage('')
     let data = null
     let error = null
+    let hasRoundIdColumn = true
+    let loadedMovementType = true
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const result = await supabase
+      const result = filterStocksForCurrentCustomer(supabase
         .from('stocks')
         .select(
-          'id, customer_name, customer_phone, stock_date, before_dry_bags, before_dry_weight, after_dry_bags, after_dry_weight, drying_ratio, available_stock, user_id, owner_id, admin_id, created_by, stock_reason',
-        )
+          'id, customer_name, customer_phone, stock_date, before_dry_bags, before_dry_weight, after_dry_bags, after_dry_weight, drying_ratio, available_stock, user_id, owner_id, admin_id, created_by, stock_reason, movement_type, round_id',
+        ))
         .order('stock_date', { ascending: false })
 
+      if (!requestIsCurrent()) return false
       data = result.data
       error = result.error
       if (!error) break
       if (attempt === 0) await new Promise((resolve) => window.setTimeout(resolve, 700))
+    }
+
+    if (error?.message.toLowerCase().includes('round_id')) {
+      hasRoundIdColumn = false
+      const legacyRoundFallback = await filterStocksForCurrentCustomer(supabase
+        .from('stocks')
+        .select(
+          'id, customer_name, customer_phone, stock_date, before_dry_bags, before_dry_weight, after_dry_bags, after_dry_weight, drying_ratio, available_stock, user_id, owner_id, admin_id, created_by, stock_reason, movement_type',
+        ))
+        .order('stock_date', { ascending: false })
+      if (!requestIsCurrent()) return false
+      data = legacyRoundFallback.data
+      error = legacyRoundFallback.error
+    }
+
+    if (error?.message.toLowerCase().includes('movement_type')) {
+      loadedMovementType = false
+      const movementTypeFallback = await filterStocksForCurrentCustomer(supabase
+        .from('stocks')
+        .select(
+          `id, customer_name, customer_phone, stock_date, before_dry_bags, before_dry_weight, after_dry_bags, after_dry_weight, drying_ratio, available_stock, user_id, owner_id, admin_id, created_by, stock_reason${hasRoundIdColumn ? ', round_id' : ''}`,
+        ))
+        .order('stock_date', { ascending: false })
+      if (!requestIsCurrent()) return false
+      data = movementTypeFallback.data
+      error = movementTypeFallback.error
     }
 
     if (error) {
@@ -886,42 +1117,50 @@ function App() {
         error.message.toLowerCase().includes('before_dry_bags') ||
         error.message.toLowerCase().includes('after_dry_bags')
       ) {
-        const legacyFallback = await supabase
+        const legacyFallback = await filterStocksForCurrentCustomer(supabase
           .from('stocks')
           .select(
             'id, customer_name, customer_phone, stock_date, before_dry_weight, after_dry_weight, drying_ratio, available_stock, user_id',
-          )
+          ), true)
           .order('stock_date', { ascending: false })
 
+        if (!requestIsCurrent()) return false
         if (legacyFallback.error) {
           setDbMessage(`Database load failed: ${legacyFallback.error.message}`)
+          setDbLoading(false)
+          return false
         } else {
           setDbMessage(t('ownershipMigrationPending'))
+          setHasMovementTypeColumn(false)
           setStocks((legacyFallback.data ?? []).map(mapDbRowToStock))
+          setStocksUserId(user.id)
         }
         setDbLoading(false)
-        return
+        return true
       }
 
       if (error.message.toLowerCase().includes('stock_reason')) {
-        const fallback = await supabase
+        const fallback = await filterStocksForCurrentCustomer(supabase
           .from('stocks')
           .select(
             'id, customer_name, customer_phone, stock_date, before_dry_weight, after_dry_weight, drying_ratio, available_stock, user_id',
-          )
+          ), true)
           .order('stock_date', { ascending: false })
 
+        if (!requestIsCurrent()) return false
         if (fallback.error) {
           setDbMessage(`Database load failed: ${fallback.error.message}`)
           setDbLoading(false)
-          return
+          return false
         }
 
         setHasStockReasonColumn(false)
+        setHasMovementTypeColumn(false)
         setDbMessage('')
         setStocks((fallback.data ?? []).map(mapDbRowToStock))
+        setStocksUserId(user.id)
         setDbLoading(false)
-        return
+        return true
       }
 
       if (error.message.toLowerCase().includes('customer_phone')) {
@@ -932,16 +1171,21 @@ function App() {
         setDbMessage(`Database load failed: ${error.message}`)
       }
       setDbLoading(false)
-      return
+      return false
     }
 
     setHasStockReasonColumn(true)
+    setHasMovementTypeColumn(loadedMovementType)
+    if (!requestIsCurrent()) return false
     setStocks((data ?? []).map(mapDbRowToStock))
+    setStocksUserId(user.id)
     setDbLoading(false)
-  }, [user])
+    return true
+  }, [user, profile?.role])
 
   const mapRoundRow = (row) => ({
     id: row.id,
+    customerId: row.customer_id ?? '',
     customerName: normalizePersonName(row.customer_name ?? ''),
     customerPhone: row.customer_phone ?? '',
     roundNumber: row.round_no ?? null,
@@ -958,14 +1202,23 @@ function App() {
 
     const { data, error } = await supabase
       .from('stock_rounds')
-      .select('id, customer_name, customer_phone, round_no, start_date, end_date, status, created_at')
+      .select('id, customer_id, customer_name, customer_phone, round_no, start_date, end_date, status, created_at')
       .order('start_date', { ascending: true })
 
     if (error) {
+      if (error.message.toLowerCase().includes('customer_id')) {
+        setRounds([])
+        setRoundMessage(
+          translations[language]?.roundCustomerMigrationPending ??
+            translations.en.roundCustomerMigrationPending,
+        )
+        return
+      }
+
       if (error.message.toLowerCase().includes('round_no')) {
         const fallback = await supabase
           .from('stock_rounds')
-          .select('id, customer_name, customer_phone, start_date, end_date, status, created_at')
+          .select('id, customer_id, customer_name, customer_phone, start_date, end_date, status, created_at')
           .order('start_date', { ascending: true })
 
         if (fallback.error) {
@@ -979,7 +1232,7 @@ function App() {
           return
         }
 
-        setHasRoundNumberColumn(false)
+        setRoundMessage('')
         setRounds((fallback.data ?? []).map(mapRoundRow))
         return
       }
@@ -988,13 +1241,18 @@ function App() {
         setRoundMessage(
           translations[language]?.roundSetupMissing ?? translations.en.roundSetupMissing,
         )
+      } else if (error.message.toLowerCase().includes('customer_id')) {
+        setRoundMessage(
+          translations[language]?.roundCustomerMigrationPending ??
+            translations.en.roundCustomerMigrationPending,
+        )
       } else {
         setRoundMessage(error.message)
       }
       return
     }
 
-    setHasRoundNumberColumn(true)
+    setRoundMessage('')
     setRounds((data ?? []).map(mapRoundRow))
   }, [user, language])
 
@@ -1005,6 +1263,7 @@ function App() {
 
     if (!user) {
       setStocks([])
+      setStocksUserId(null)
       setRounds([])
       return
     }
@@ -1576,101 +1835,53 @@ function App() {
           id: account.id,
           name: account.name || '',
           phone: account.phone || '',
-          whatsappConsent: Boolean(account.whatsapp_consent),
-          smsConsent: Boolean(account.sms_consent),
         }))
-        .filter((account) => account.id)
-        .filter((account, index, accounts) => {
-          const key = `${String(account.name ?? '').trim().toLocaleLowerCase()}::${normalizePhone(account.phone)}`
-          return accounts.findIndex((candidate) =>
-            `${String(candidate.name ?? '').trim().toLocaleLowerCase()}::${normalizePhone(candidate.phone)}`
-            === key
-          ) === index
-        }),
+        .filter((account) => account.id),
     [managedAccounts],
   )
 
   const scopedAndSortedStocks = useMemo(() => {
-    const scopeName = userScope.name.trim().toLowerCase()
-    const scopePhone = normalizePhone(userScope.phone)
-    const currentPhone = getPhoneFromUser(user, userScope)
-    const currentUserId = user?.id ?? 'super_admin'
-    const adminKeys = getAdminKeys(user, userScope)
-
-    let globalUsersMap = {}
-    try {
-      globalUsersMap = JSON.parse(localStorage.getItem('rb_users_map') || '{}')
-    } catch {
-      globalUsersMap = {}
+    if (user && (profile?.id !== user.id || stocksUserId !== user.id)) {
+      return []
     }
 
-    let myAdminPhones = new Set()
-    if (currentPhone) myAdminPhones.add(currentPhone)
-
-    for (const key of adminKeys) {
-      try {
-        const list1 = JSON.parse(localStorage.getItem(`created_by_${key}`) || '[]')
-        const list2 = JSON.parse(localStorage.getItem(`admin_stocks_${key}`) || '[]')
-        list1.forEach((p) => myAdminPhones.add(normalizePhone(p)))
-        list2.forEach((p) => myAdminPhones.add(normalizePhone(p)))
-      } catch {}
-    }
-
-    Object.values(globalUsersMap).forEach((u) => {
-      if (u && u.phone && (adminKeys.includes(u.created_by) || u.created_by === currentUserId || u.created_by === currentPhone)) {
-        myAdminPhones.add(normalizePhone(u.phone))
-      }
-    })
-
-    const myAdminPhonesArray = Array.from(myAdminPhones)
+    const currentUserId = user?.id ?? ''
+    const managedCustomerIds = new Set(farmerOptions.map((customer) => String(customer.id)))
 
     const scoped = stocks.filter((item) => {
-      const itemName = item.customerName.toLowerCase().trim()
-      const itemPhone = normalizePhone(item.customerPhone ?? '')
+      const customerId = getStockCustomerId(item)
 
       // 1. Super Admin sees ALL stocks across all users & admins
       if (isAdmin && isSuperAdmin) {
         return true
       }
 
-      // 2. Secondary Admin sees:
-      //    a. Stocks added by this admin
-      //    b. Stocks belonging to users created/managed by this admin
-      //    c. Stocks for admin's self phone
-      //    d. Fallback if admin managed list is empty
+      // 2. Admin sees their own entries and registered customers they manage.
       if (isAdmin) {
         const isAddedByThisAdmin = Boolean(
           (currentUserId && item.userId === currentUserId) ||
-          (currentUserId && item.ownerId === currentUserId) ||
           (currentUserId && item.adminId === currentUserId) ||
-          (currentUserId && item.createdBy === currentUserId) ||
-          (item.userId && adminKeys.includes(item.userId))
+          (currentUserId && item.createdBy === currentUserId)
         )
-        const isManagedCustomer = Boolean(itemPhone && myAdminPhonesArray.includes(itemPhone))
-        const isSelfPhone = Boolean(currentPhone && itemPhone === currentPhone)
-
-        return isAddedByThisAdmin || isManagedCustomer || isSelfPhone
+        return isAddedByThisAdmin ||
+          managedCustomerIds.has(customerId) ||
+          customerId === currentUserId
       }
 
-      // 3. Standard User sees ONLY their own stock records
-      const matchesUserScope =
-        (currentPhone && itemPhone === currentPhone) ||
-        (scopePhone && itemPhone === scopePhone && (!scopeName || itemName.includes(scopeName))) ||
-        Boolean(currentUserId && item.userId === currentUserId)
-
-      return matchesUserScope
+      // Standard users see only records assigned to their authenticated profile ID.
+      return isStockOwnedByCustomer(item, currentUserId)
     })
 
     const balanceByCustomer = new Map()
 
     for (const item of scoped) {
-      const key = `${item.customerName.trim().toLowerCase()}::${normalizePhone(item.customerPhone ?? '')}`
+      const key = getStockCustomerKey(item)
       const previous = balanceByCustomer.get(key) ?? 0
       balanceByCustomer.set(key, previous + getSignedMovementQuantity(item))
     }
 
     const scopedWithComputedBalance = scoped.map((item) => {
-      const key = `${item.customerName.trim().toLowerCase()}::${normalizePhone(item.customerPhone ?? '')}`
+      const key = getStockCustomerKey(item)
       return {
         ...item,
         availableStock: balanceByCustomer.get(key) ?? 0,
@@ -1692,7 +1903,7 @@ function App() {
     })
 
     return sorted
-  }, [stocks, sortConfig, userScope, isAdmin])
+  }, [stocks, stocksUserId, sortConfig, user, profile?.id, isAdmin, isSuperAdmin, farmerOptions])
 
   const filteredPreviewStocks = useMemo(() => {
     const query = searchTerm.trim().toLowerCase()
@@ -1716,17 +1927,14 @@ function App() {
     )
     const availableByCustomer = new Map()
     for (const item of scopedAndSortedStocks) {
-      const key = `${item.customerName.trim().toLowerCase()}::${normalizePhone(item.customerPhone ?? '')}`
+      const key = getStockCustomerKey(item)
       availableByCustomer.set(key, item.availableStock)
     }
     const totalAvailableStock = Array.from(availableByCustomer.values()).reduce(
       (sum, value) => sum + value,
       0,
     )
-    const averageRatio =
-      totalEntries === 0
-        ? 0
-        : scopedAndSortedStocks.reduce((sum, item) => sum + item.dryingRatio, 0) / totalEntries
+    const averageRatio = getAggregateDryingRatio(scopedAndSortedStocks)
     return {
       totalEntries,
       totalBeforeDry,
@@ -1749,12 +1957,13 @@ function App() {
     const summaryByCustomer = new Map()
 
     for (const item of scopedAndSortedStocks) {
-      const key = `${item.customerName.trim().toLowerCase()}::${normalizePhone(item.customerPhone ?? '')}`
+      const key = getStockCustomerKey(item)
       const existing = summaryByCustomer.get(key)
       const candidateTime = new Date(item.stockDate).getTime()
 
       if (!existing) {
         summaryByCustomer.set(key, {
+          customerId: getStockCustomerId(item),
           customerName: item.customerName,
           customerPhone: item.customerPhone,
           availableStock: getSignedMovementQuantity(item),
@@ -1782,29 +1991,28 @@ function App() {
     )
   }, [scopedAndSortedStocks])
 
-  const invokeStockNotifications = useCallback(async (stockId, farmerId) => {
-    if (!supabase || !stockId) return
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const { error } = await supabase.functions.invoke('send-stock-notifications', {
-        body: { stock_id: stockId, farmer_id: farmerId || null },
-      })
-      if (!error) return
-      if (attempt < 3) {
-        await new Promise((resolve) => window.setTimeout(resolve, 500 * attempt))
-      }
-    }
-  }, [])
-
   const handleSaveStock = async (payload) => {
     if (!isAdmin) {
       setDbMessage(t('onlyAdminEdit'))
-      return
+      return false
     }
+
+    const customer = farmerOptions.find(
+      (option) => String(option.id) === String(payload.farmerId),
+    )
+    if (!customer) {
+      setDbMessage(t('customerSelectionRequired'))
+      return false
+    }
+
+    const normalizedCustomerName = normalizePersonName(customer.name)
+    const customerPhone = customer.phone
 
     if (supabase && user) {
       setDbMessage('')
-      const normalizedCustomerName = normalizePersonName(payload.customerName)
-      const currentAvailable = getLatestAvailableStock(normalizedCustomerName, payload.customerPhone)
+      setPendingNotification(null)
+      setNotificationError('')
+      const currentAvailable = getLatestAvailableStock(customer.id)
       const afterDryDelta = payload.afterDryWeight == null ? 0 : Number(payload.afterDryWeight)
       const nextAvailable = currentAvailable + afterDryDelta
 
@@ -1813,7 +2021,7 @@ function App() {
         const nextAvailable = existing?.availableStock ?? currentAvailable
         const updatePayload = {
           customer_name: normalizedCustomerName,
-          customer_phone: payload.customerPhone,
+          customer_phone: customerPhone,
           stock_date: payload.stockDate,
           available_stock: nextAvailable,
         }
@@ -1823,11 +2031,7 @@ function App() {
         if (payload.afterDryWeight !== null) updatePayload.after_dry_weight = payload.afterDryWeight
         const beforeWeight = payload.beforeDryWeight ?? existing?.beforeDryWeight
         const afterWeight = payload.afterDryWeight ?? existing?.afterDryWeight
-        updatePayload.drying_ratio =
-          Number(beforeWeight) > 0 && afterWeight != null
-            ? (Number(afterWeight) / Number(beforeWeight)) * 100
-            : 0
-        if (payload.farmerId) updatePayload.owner_id = payload.farmerId
+        updatePayload.drying_ratio = getDryingRatio(beforeWeight, afterWeight) ?? 0
         if (hasStockReasonColumn) {
           updatePayload.stock_reason = payload.stockReason ?? ''
         }
@@ -1839,21 +2043,21 @@ function App() {
 
         if (error) {
           setDbMessage(`Update failed: ${error.message}`)
-          return
+          return false
         }
 
         setEditId(null)
         await loadStocks()
-        return
+        return true
       }
 
       const insertPayload = {
-        user_id: user.id,
-        owner_id: payload.farmerId || user.id,
+        user_id: customer.id,
+        owner_id: customer.id,
         admin_id: isSuperAdmin ? null : user.id,
         created_by: user.id,
         customer_name: normalizedCustomerName,
-        customer_phone: payload.customerPhone,
+        customer_phone: customerPhone,
         stock_date: payload.stockDate,
         before_dry_bags: payload.beforeDryBags,
         before_dry_weight: payload.beforeDryWeight,
@@ -1862,6 +2066,7 @@ function App() {
         drying_ratio: payload.dryingRatio,
         available_stock: nextAvailable,
       }
+      if (hasMovementTypeColumn) insertPayload.movement_type = 'in'
       if (hasStockReasonColumn) {
         insertPayload.stock_reason = payload.stockReason ?? ''
       }
@@ -1878,23 +2083,15 @@ function App() {
         } else {
           setDbMessage(`Insert failed: ${error.message}`)
         }
-        return
+        return false
       }
 
-      if (insertedStock?.id) {
-        if (payload.farmerId) {
-          await supabase
-            .from('profiles')
-            .update({
-              whatsapp_consent: Boolean(payload.whatsappConsent),
-              sms_consent: Boolean(payload.smsConsent),
-            })
-            .eq('id', payload.farmerId)
-        }
-        void invokeStockNotifications(insertedStock.id, payload.farmerId)
+      if (!insertedStock?.id) {
+        setDbMessage('Insert failed: no stock record ID was returned.')
+        return false
       }
 
-      const phoneToTrack = normalizePhone(payload.customerPhone)
+      const phoneToTrack = normalizePhone(customerPhone)
       if (phoneToTrack) {
         try {
           const k1 = `admin_stocks_${user?.id ?? 'super_admin'}`
@@ -1912,7 +2109,18 @@ function App() {
       }
 
       await loadStocks()
-      return
+      setPendingNotification({
+        type: 'add',
+        customerName: normalizedCustomerName,
+        customerPhone,
+        stockDate: payload.stockDate,
+        movementType: payload.movementType,
+        beforeDryBags: payload.beforeDryBags,
+        beforeDryWeight: payload.beforeDryWeight,
+        afterDryBags: payload.afterDryBags,
+        afterDryWeight: payload.afterDryWeight,
+      })
+      return true
     }
 
     if (editId) {
@@ -1928,56 +2136,83 @@ function App() {
         ),
       )
       setEditId(null)
-      return
+      return true
     }
 
     const newItem = {
       id: crypto.randomUUID(),
       ...payload,
-      customerName: normalizePersonName(payload.customerName),
-      customerPhone: normalizePhone(payload.customerPhone ?? ''),
+      movementType: 'in',
+      farmerId: customer.id,
+      ownerId: customer.id,
+      userId: customer.id,
+      adminId: user?.id ?? 'admin_local',
+      createdBy: user?.id ?? 'admin_local',
+      customerName: normalizedCustomerName,
+      customerPhone: normalizePhone(customerPhone),
       availableStock: payload.afterDryWeight,
       stockReason: payload.stockReason ?? '',
-      userId: user?.id ?? 'admin_local',
     }
 
     setStocks((previous) => [newItem, ...previous])
+    return true
   }
 
-  const getLatestAvailableStock = (customerName, customerPhone) => {
-    const normalizedName = normalizePersonName(customerName).toLowerCase()
-    const normalizedPhone = normalizePhone(customerPhone)
-
-    const matched = stocks.filter(
-      (item) =>
-        item.customerName.trim().toLowerCase() === normalizedName &&
-        normalizePhone(item.customerPhone ?? '') === normalizedPhone,
-    )
+  const getLatestAvailableStock = (customerId) => {
+    const matched = stocks.filter((item) => isStockOwnedByCustomer(item, customerId))
 
     return matched.reduce((sum, item) => sum + getSignedMovementQuantity(item), 0)
+  }
+
+  const getRemainingBags = (customerId, movement) => {
+    const customerStocks = stocks.filter((item) => isStockOwnedByCustomer(item, customerId))
+    if (customerStocks.some((item) => item.afterDryBags == null) || movement.afterDryBags == null) {
+      return null
+    }
+
+    const remainingBags = customerStocks.reduce(
+      (total, item) => total + (isStockOutRecord(item) ? -Math.abs(Number(item.afterDryBags)) : Number(item.afterDryBags)),
+      movement.movementType === 'out' ? -Number(movement.afterDryBags) : Number(movement.afterDryBags),
+    )
+    return remainingBags >= 0 ? remainingBags : null
   }
 
   const handleStockMovement = async (payload) => {
     if (!isAdmin) {
       setDbMessage(t('adminOnlyStockNote'))
-      return
+      return false
     }
 
+    const customer = farmerOptions.find(
+      (option) => String(option.id) === String(payload.farmerId),
+    )
+    if (!customer) {
+      setDbMessage(t('customerSelectionRequired'))
+      return false
+    }
+
+    setPendingNotification(null)
+    setNotificationError('')
     const afterDryWeight = Number(payload.afterDryWeight)
     const signedQuantity = payload.movementType === 'out' ? -afterDryWeight : afterDryWeight
-    const normalizedCustomerName = normalizePersonName(payload.customerName)
-    const previousAvailable = getLatestAvailableStock(normalizedCustomerName, payload.customerPhone)
+    const normalizedCustomerName = normalizePersonName(customer.name)
+    const customerPhone = customer.phone
+    const previousAvailable = getLatestAvailableStock(customer.id)
     const nextAvailable = previousAvailable + signedQuantity
 
     if (nextAvailable < 0) {
       setDbMessage(t('stockOutTooLarge'))
-      return
+      return false
     }
 
     const movementRecord = {
+      farmerId: customer.id,
+      ownerId: customer.id,
+      userId: customer.id,
       customerName: normalizedCustomerName,
-      customerPhone: payload.customerPhone,
+      customerPhone,
       stockDate: payload.stockDate,
+      movementType: payload.movementType,
       beforeDryBags: null,
       beforeDryWeight: null,
       afterDryBags: payload.afterDryBags,
@@ -1991,13 +2226,14 @@ function App() {
       setDbMessage('')
 
       const movementInsertPayload = {
-        user_id: user.id,
-        owner_id: payload.farmerId || user.id,
+        user_id: customer.id,
+        owner_id: customer.id,
         admin_id: isSuperAdmin ? null : user.id,
         created_by: user.id,
         customer_name: movementRecord.customerName,
-        customer_phone: movementRecord.customerPhone,
+        customer_phone: customerPhone,
         stock_date: movementRecord.stockDate,
+        ...(hasMovementTypeColumn ? { movement_type: movementRecord.movementType } : {}),
         after_dry_bags: movementRecord.afterDryBags,
         before_dry_weight: movementRecord.beforeDryWeight,
         after_dry_weight: movementRecord.afterDryWeight,
@@ -2016,27 +2252,29 @@ function App() {
 
       if (error) {
         setDbMessage(`Stock movement failed: ${error.message}`)
-        return
+        return false
       }
 
-      if (payload.movementType === 'in' && insertedMovement?.id) {
-        if (payload.farmerId) {
-          await supabase
-            .from('profiles')
-            .update({
-              whatsapp_consent: Boolean(payload.whatsappConsent),
-              sms_consent: Boolean(payload.smsConsent),
-            })
-            .eq('id', payload.farmerId)
-        }
-        void invokeStockNotifications(insertedMovement.id, payload.farmerId)
+      if (!insertedMovement?.id) {
+        setDbMessage('Stock movement failed: no stock record ID was returned.')
+        return false
       }
 
       await loadStocks()
-      return
+      setPendingNotification({
+        type: payload.movementType,
+        customerName: normalizedCustomerName,
+        customerPhone,
+        stockDate: payload.stockDate,
+        afterDryBags: payload.afterDryBags,
+        afterDryWeight,
+        remainingBags: payload.movementType === 'out' ? getRemainingBags(customer.id, payload) : null,
+        remainingWeight: nextAvailable,
+      })
+      return true
     }
 
-    const phoneToTrack = normalizePhone(payload.customerPhone)
+    const phoneToTrack = normalizePhone(customerPhone)
     if (phoneToTrack) {
       try {
         const k1 = `admin_stocks_${user?.id ?? 'super_admin'}`
@@ -2057,10 +2295,42 @@ function App() {
       {
         id: crypto.randomUUID(),
         ...movementRecord,
-        userId: user?.id ?? 'admin_local',
+        adminId: user?.id ?? 'admin_local',
+        createdBy: user?.id ?? 'admin_local',
       },
       ...previous,
     ])
+    return true
+  }
+
+  const handleSendWhatsAppNotification = async () => {
+    if (!pendingNotification) return
+
+    const phone = normalizeIndianWhatsAppPhone(pendingNotification.customerPhone)
+    if (!phone) {
+      setNotificationError(t('whatsAppMobileInvalid'))
+      return
+    }
+
+    const message = buildWhatsAppMessage(pendingNotification, language)
+    const url = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await AppLauncher.openUrl({ url })
+        setNotificationError('')
+        return
+      }
+
+      const whatsappWindow = window.open(url, '_blank')
+      if (!whatsappWindow) {
+        setNotificationError(t('whatsAppOpenFailed'))
+        return
+      }
+      whatsappWindow.opener = null
+      setNotificationError('')
+    } catch {
+      setNotificationError(t('whatsAppOpenFailed'))
+    }
   }
 
   const handleEditStock = (id) => {
@@ -2118,81 +2388,22 @@ function App() {
   const today = new Date()
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
 
-  const reportScope = useMemo(
-    () => (isAdmin ? reportPerson : userScope),
-    [isAdmin, reportPerson, userScope],
+  const reportScopeCustomerId = isAdmin ? reportPerson.id : user?.id ?? ''
+  const hasReportScope = Boolean(reportScopeCustomerId)
+  const selectedReportCustomer = farmerOptions.find(
+    (customer) => customer.id === reportScopeCustomerId,
   )
-
-  const reportScopePhone = normalizePhone(reportScope.phone)
-  const reportScopeName = normalizePersonName(reportScope.name).toLowerCase()
-  const hasReportScope = Boolean(reportScopePhone)
 
   const scopedRoundsForReports = useMemo(() => {
-    if (isAdmin) {
-      return rounds
-    }
-
-    return rounds.filter((round) => {
-      if (!hasReportScope) {
-        return false
-      }
-      const roundPhone = normalizePhone(round.customerPhone ?? '')
-      const roundName = String(round.customerName ?? '').trim().toLowerCase()
-      if (roundPhone !== reportScopePhone) {
-        return false
-      }
-      if (!reportScopeName) {
-        return true
-      }
-      return roundName.includes(reportScopeName)
-    })
-  }, [rounds, isAdmin, hasReportScope, reportScopePhone, reportScopeName])
+    return getCustomerRounds(rounds, hasReportScope ? reportScopeCustomerId : '')
+  }, [rounds, hasReportScope, reportScopeCustomerId])
 
   const openRound = useMemo(
-    () => [...scopedRoundsForReports].find((round) => round.status === 'open') ?? null,
-    [scopedRoundsForReports],
+    () => getOpenCustomerRound(rounds, reportScopeCustomerId),
+    [rounds, reportScopeCustomerId],
   )
 
-  const selectedPersonRoundCount = useMemo(() => {
-    if (!hasReportScope) {
-      return 0
-    }
-
-    return rounds.filter((round) => {
-      const roundPhone = normalizePhone(round.customerPhone ?? '')
-      const roundName = String(round.customerName ?? '').trim().toLowerCase()
-      if (roundPhone !== reportScopePhone) {
-        return false
-      }
-      if (!reportScopeName) {
-        return true
-      }
-      return roundName.includes(reportScopeName)
-    }).length
-  }, [rounds, hasReportScope, reportScopePhone, reportScopeName])
-
-  const nextRoundNumber = selectedPersonRoundCount + 1
-
-  useEffect(() => {
-    if (roundEditId) {
-      return
-    }
-
-    if (!isAdmin) {
-      return
-    }
-
-    setRoundForm((previous) => {
-      const nextValue = String(nextRoundNumber)
-      if (previous.roundNumber === nextValue) {
-        return previous
-      }
-      return {
-        ...previous,
-        roundNumber: nextValue,
-      }
-    })
-  }, [nextRoundNumber, isAdmin, roundEditId])
+  const nextRoundNumber = getNextCustomerRoundNumber(scopedRoundsForReports)
 
   const editingRound = useMemo(
     () => scopedRoundsForReports.find((round) => round.id === roundEditId) ?? null,
@@ -2204,8 +2415,6 @@ function App() {
       (a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime(),
     )
 
-    const personRoundCounter = new Map()
-
     return sorted.map((round, index) => {
       const nextRound = sorted[index + 1]
       const computedEndDate = round.endDate
@@ -2214,26 +2423,9 @@ function App() {
           ? getDayBefore(nextRound.startDate)
           : todayIso
 
-      const roundPhone = normalizePhone(round.customerPhone ?? '')
-      const roundName = String(round.customerName ?? '').trim().toLowerCase()
-      const roundStocks = scopedAndSortedStocks.filter((item) => {
-        const itemPhone = normalizePhone(item.customerPhone ?? '')
-        const itemName = String(item.customerName ?? '').trim().toLowerCase()
-        const itemDate = String(item.stockDate ?? '').slice(0, 10)
-        const matchesPhone = Boolean(roundPhone && itemPhone && itemPhone === roundPhone)
-        const matchesName = Boolean(
-          roundName &&
-          itemName &&
-          (itemName === roundName || itemName.includes(roundName) || roundName.includes(itemName)),
-        )
-        const matchesPerson = matchesPhone || matchesName
-
-        return (
-          itemDate >= String(round.startDate).slice(0, 10) &&
-          itemDate <= String(computedEndDate).slice(0, 10) &&
-          matchesPerson
-        )
-      })
+      const roundStocks = scopedAndSortedStocks.filter(
+        (item) => String(item.roundId ?? '') === String(round.id),
+      )
 
       const totalBeforeDry = roundStocks.reduce(
         (sum, item) => sum + (item.beforeDryWeight == null ? 0 : Math.abs(Number(item.beforeDryWeight) || 0)),
@@ -2248,40 +2440,60 @@ function App() {
         },
         0,
       )
-      const ratioValues = roundStocks
-        .map((item) => {
-          const beforeWeight = Number(item.beforeDryWeight)
-          const afterWeight = Number(item.afterDryWeight)
-          if (Number.isFinite(beforeWeight) && beforeWeight > 0 && Number.isFinite(afterWeight)) {
-            return (afterWeight / beforeWeight) * 100
-          }
-          return Number(item.dryingRatio)
-        })
-        .filter((ratio) => Number.isFinite(ratio) && ratio > 0)
-      const averageRatio =
-        ratioValues.length === 0
-          ? 0
-          : ratioValues.reduce((sum, ratio) => sum + ratio, 0) / ratioValues.length
-
-      const personKey = `${roundName}::${roundPhone}`
-      const currentRoundNumber = (personRoundCounter.get(personKey) ?? 0) + 1
-      personRoundCounter.set(personKey, currentRoundNumber)
+      const ratioTotals = getDryingRatioTotals(roundStocks)
+      const averageRatio = getDryingRatio(
+        ratioTotals.beforeDryWeight,
+        ratioTotals.afterDryWeight,
+      )
 
       return {
         id: round.id,
+        customerId: round.customerId,
         customerName: round.customerName,
         customerPhone: round.customerPhone,
-        roundNumber: round.roundNumber ?? currentRoundNumber,
+        roundNumber: round.roundNumber ?? index + 1,
         startDate: round.startDate,
         endDate: computedEndDate,
         status: round.status,
         totalBeforeDry,
         totalAfterDry,
+        ratioBeforeDryWeight: ratioTotals.beforeDryWeight,
+        ratioAfterDryWeight: ratioTotals.afterDryWeight,
         averageRatio,
         totalEntries: roundStocks.length,
       }
     })
   }, [scopedRoundsForReports, scopedAndSortedStocks, todayIso])
+
+  const editingRoundNumber = useMemo(
+    () => roundSummaries.find((round) => round.id === roundEditId)?.roundNumber ?? '',
+    [roundSummaries, roundEditId],
+  )
+
+  const customerRoundStatuses = useMemo(() => {
+    const customers = isAdmin
+      ? farmerOptions
+      : user
+        ? [{ id: user.id, name: userScope.name, phone: userScope.phone }]
+        : []
+
+    return customers.map((customer) => {
+      const customerRounds = getCustomerRounds(rounds, customer.id)
+        .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime())
+      const currentRound =
+        getOpenCustomerRound(rounds, customer.id) ??
+        customerRounds[customerRounds.length - 1] ??
+        null
+
+      return {
+        ...customer,
+        currentRound,
+        roundNumber: currentRound
+          ? currentRound.roundNumber ?? customerRounds.indexOf(currentRound) + 1
+          : null,
+      }
+    })
+  }, [isAdmin, farmerOptions, rounds, user, userScope])
 
   const monthlyRoundSummary = useMemo(() => {
     const grouped = new Map()
@@ -2292,15 +2504,15 @@ function App() {
         period: key,
         totalBeforeDry: 0,
         totalAfterDry: 0,
-        ratioSum: 0,
-        ratioCount: 0,
+        ratioBeforeDryWeight: 0,
+        ratioAfterDryWeight: 0,
         totalEntries: 0,
       }
 
       existing.totalBeforeDry += item.totalBeforeDry
       existing.totalAfterDry += item.totalAfterDry
-      existing.ratioSum += item.averageRatio
-      existing.ratioCount += 1
+      existing.ratioBeforeDryWeight += item.ratioBeforeDryWeight
+      existing.ratioAfterDryWeight += item.ratioAfterDryWeight
       existing.totalEntries += item.totalEntries
       grouped.set(key, existing)
     }
@@ -2310,7 +2522,7 @@ function App() {
         period: item.period,
         totalBeforeDry: item.totalBeforeDry,
         totalAfterDry: item.totalAfterDry,
-        averageRatio: item.ratioCount === 0 ? 0 : item.ratioSum / item.ratioCount,
+        averageRatio: getDryingRatio(item.ratioBeforeDryWeight, item.ratioAfterDryWeight),
         totalEntries: item.totalEntries,
       }))
       .sort((a, b) => a.period.localeCompare(b.period))
@@ -2325,15 +2537,15 @@ function App() {
         period: key,
         totalBeforeDry: 0,
         totalAfterDry: 0,
-        ratioSum: 0,
-        ratioCount: 0,
+        ratioBeforeDryWeight: 0,
+        ratioAfterDryWeight: 0,
         totalEntries: 0,
       }
 
       existing.totalBeforeDry += item.totalBeforeDry
       existing.totalAfterDry += item.totalAfterDry
-      existing.ratioSum += item.averageRatio
-      existing.ratioCount += 1
+      existing.ratioBeforeDryWeight += item.ratioBeforeDryWeight
+      existing.ratioAfterDryWeight += item.ratioAfterDryWeight
       existing.totalEntries += item.totalEntries
       grouped.set(key, existing)
     }
@@ -2343,7 +2555,7 @@ function App() {
         period: item.period,
         totalBeforeDry: item.totalBeforeDry,
         totalAfterDry: item.totalAfterDry,
-        averageRatio: item.ratioCount === 0 ? 0 : item.ratioSum / item.ratioCount,
+        averageRatio: getDryingRatio(item.ratioBeforeDryWeight, item.ratioAfterDryWeight),
         totalEntries: item.totalEntries,
       }))
       .sort((a, b) => a.period.localeCompare(b.period))
@@ -2391,12 +2603,6 @@ function App() {
       return
     }
 
-    const roundNumber = Number(roundForm.roundNumber)
-    if (!Number.isInteger(roundNumber) || roundNumber <= 0) {
-      setRoundMessage(`${t('roundLabel')} is required.`)
-      return
-    }
-
     if (!hasReportScope) {
       setRoundMessage(t('reportPersonRequired'))
       return
@@ -2415,24 +2621,21 @@ function App() {
     setRoundLoading(true)
     setRoundMessage('')
 
-    const insertPayload = {
-      customer_name: normalizePersonName(reportScope.name),
-      customer_phone: reportScopePhone,
-      start_date: roundForm.startDate,
-      status: 'open',
-      created_by: user.id,
-      owner_id: user.id,
-      admin_id: isSuperAdmin ? null : user.id,
-    }
-    if (hasRoundNumberColumn) {
-      insertPayload.round_no = roundNumber
-    }
-
-    const { error } = await supabase.from('stock_rounds').insert(insertPayload)
+    const { data: startedRoundId, error } = await supabase.rpc('start_customer_round', {
+      p_customer_id: reportScopeCustomerId,
+      p_start_date: roundForm.startDate,
+    })
 
     if (error) {
-      if (error.message.toLowerCase().includes('stock_rounds')) {
-        setRoundMessage(t('roundSetupMissing'))
+      const errorText = error.message.toLowerCase()
+      if (error.code === '23505' || errorText.includes('active round')) {
+        setRoundMessage(t('openRoundExists'))
+      } else if (
+        errorText.includes('start_customer_round') ||
+        errorText.includes('customer_id') ||
+        errorText.includes('function')
+      ) {
+        setRoundMessage(t('roundCustomerMigrationPending'))
       } else {
         setRoundMessage(error.message)
       }
@@ -2440,8 +2643,14 @@ function App() {
       return
     }
 
+    if (!startedRoundId) {
+      setRoundMessage('Round start failed: the database did not return a round ID.')
+      setRoundLoading(false)
+      return
+    }
+
     setRoundMessage(t('roundSaved'))
-    setRoundForm({ startDate: '', finishDate: '', roundNumber: String(nextRoundNumber + 1) })
+    setRoundForm({ startDate: '', finishDate: '' })
     await loadRounds()
     setRoundLoading(false)
   }
@@ -2480,13 +2689,16 @@ function App() {
     setRoundLoading(true)
     setRoundMessage('')
 
-    const { error } = await supabase
+    const { data: updatedRound, error } = await supabase
       .from('stock_rounds')
       .update({
         end_date: roundForm.finishDate,
         status: 'finished',
       })
       .eq('id', openRound.id)
+      .eq('customer_id', reportScopeCustomerId)
+      .select('id')
+      .maybeSingle()
 
     if (error) {
       if (error.message.toLowerCase().includes('stock_rounds')) {
@@ -2494,6 +2706,12 @@ function App() {
       } else {
         setRoundMessage(error.message)
       }
+      setRoundLoading(false)
+      return
+    }
+
+    if (!updatedRound?.id) {
+      setRoundMessage(t('noOpenRoundToFinish'))
       setRoundLoading(false)
       return
     }
@@ -2509,14 +2727,13 @@ function App() {
     setRoundForm({
       startDate: round.startDate ?? '',
       finishDate: round.endDate ?? '',
-      roundNumber: String(round.roundNumber ?? ''),
     })
     setRoundMessage('')
   }
 
   const handleCancelRoundEdit = () => {
     setRoundEditId(null)
-    setRoundForm({ startDate: '', finishDate: '', roundNumber: String(nextRoundNumber) })
+    setRoundForm({ startDate: '', finishDate: '' })
     setRoundMessage('')
   }
 
@@ -2532,12 +2749,6 @@ function App() {
 
     if (!roundForm.startDate) {
       setRoundMessage(`${t('startDateAdmin')} is required.`)
-      return
-    }
-
-    const roundNumber = Number(roundForm.roundNumber)
-    if (!Number.isInteger(roundNumber) || roundNumber <= 0) {
-      setRoundMessage(`${t('roundLabel')} is required.`)
       return
     }
 
@@ -2563,14 +2774,14 @@ function App() {
       start_date: roundForm.startDate,
       end_date: roundForm.finishDate || null,
     }
-    if (hasRoundNumberColumn) {
-      updatePayload.round_no = roundNumber
-    }
 
-    const { error } = await supabase
+    const { data: updatedRound, error } = await supabase
       .from('stock_rounds')
       .update(updatePayload)
       .eq('id', editingRound.id)
+      .eq('customer_id', reportScopeCustomerId)
+      .select('id')
+      .maybeSingle()
 
     if (error) {
       if (error.message.toLowerCase().includes('stock_rounds')) {
@@ -2582,9 +2793,15 @@ function App() {
       return
     }
 
+    if (!updatedRound?.id) {
+      setRoundMessage(t('roundNoLongerAvailable'))
+      setRoundLoading(false)
+      return
+    }
+
     setRoundMessage(t('reportDatesUpdated'))
     setRoundEditId(null)
-    setRoundForm({ startDate: '', finishDate: '', roundNumber: String(nextRoundNumber) })
+    setRoundForm({ startDate: '', finishDate: '' })
     await loadRounds()
     setRoundLoading(false)
   }
@@ -2612,10 +2829,13 @@ function App() {
     setRoundLoading(true)
     setRoundMessage('')
 
-    const { error } = await supabase
+    const { data: deletedRound, error } = await supabase
       .from('stock_rounds')
       .delete()
       .eq('id', round.id)
+      .eq('customer_id', reportScopeCustomerId)
+      .select('id')
+      .maybeSingle()
 
     if (error) {
       if (error.message.toLowerCase().includes('stock_rounds')) {
@@ -2627,9 +2847,15 @@ function App() {
       return
     }
 
+    if (!deletedRound?.id) {
+      setRoundMessage(t('roundNoLongerAvailable'))
+      setRoundLoading(false)
+      return
+    }
+
     if (roundEditId === round.id) {
       setRoundEditId(null)
-      setRoundForm({ startDate: '', finishDate: '', roundNumber: String(nextRoundNumber) })
+      setRoundForm({ startDate: '', finishDate: '' })
     }
 
     setRoundMessage(t('reportsDeleted'))
@@ -2661,10 +2887,12 @@ function App() {
     setRoundLoading(true)
     setRoundMessage('')
 
-    const { error } = await supabase
+    const { data: deletedRounds, error } = await supabase
       .from('stock_rounds')
       .delete()
       .in('id', ids)
+      .eq('customer_id', reportScopeCustomerId)
+      .select('id')
 
     if (error) {
       if (error.message.toLowerCase().includes('stock_rounds')) {
@@ -2676,8 +2904,14 @@ function App() {
       return
     }
 
+    if (!deletedRounds?.length) {
+      setRoundMessage(t('roundNoLongerAvailable'))
+      setRoundLoading(false)
+      return
+    }
+
     setRoundEditId(null)
-    setRoundForm({ startDate: '', finishDate: '', roundNumber: String(nextRoundNumber) })
+    setRoundForm({ startDate: '', finishDate: '' })
     setRoundMessage(t('reportsDeleted'))
     await loadRounds()
     setRoundLoading(false)
@@ -2899,6 +3133,17 @@ function App() {
         </div>
         {dbLoading ? <p className="auth-message">{t('loadingStocks')}</p> : null}
         {dbMessage ? <p className="auth-message">{dbMessage}</p> : null}
+        {customerLoadError ? <p className="auth-message">{customerLoadError}</p> : null}
+        {pendingNotification ? (
+          <div className="transaction-notification" role="status">
+            <p>{t('transactionSaved')}</p>
+            <button type="button" onClick={handleSendWhatsAppNotification}>
+              {t('sendWhatsAppNotification')}
+            </button>
+            <small>{t('whatsAppManualSendNote')}</small>
+            {notificationError ? <p className="auth-message" role="alert">{notificationError}</p> : null}
+          </div>
+        ) : null}
       </header>
 
       <nav className="dashboard-nav" aria-label="Dashboard navigation">
@@ -3032,7 +3277,7 @@ function App() {
             </article>
             <article className="summary-card">
               <h3>{t('avgDryedRatio')}</h3>
-              <strong>{formatRatio(summary.averageRatio)}</strong>
+              <strong>{formatDryingRatio(summary.averageRatio)}</strong>
             </article>
             <article className="summary-card">
               <h3>{t('availableStock')}</h3>
@@ -3040,6 +3285,15 @@ function App() {
             </article>
           </section>
         )}
+
+        {!dbLoading &&
+        !dbMessage &&
+        user &&
+        profile?.id === user.id &&
+        stocksUserId === user.id &&
+        scopedAndSortedStocks.length === 0 ? (
+          <p className="auth-message" role="status">{t('noVisibleStockRows')}</p>
+        ) : null}
 
         <section className="panel">
           {isAdmin ? (
@@ -3138,7 +3392,7 @@ function App() {
                       </thead>
                       <tbody>
                         {customerAvailableSummary.map((item) => (
-                          <tr key={`${item.customerName}-${item.customerPhone}`}>
+                          <tr key={item.customerId || `${item.customerName}-${item.customerPhone}`}>
                             <td>{item.customerName}</td>
                             <td>{item.customerPhone || '-'}</td>
                             <td>{item.availableStock.toFixed(2)}</td>
@@ -3158,10 +3412,12 @@ function App() {
         {isAdmin && activeDashboardView === 'pdf-reports' ? (
           <ReportsPage
             stocks={scopedAndSortedStocks}
+            rounds={rounds}
+            farmerOptions={farmerOptions}
             isSuperAdmin={isSuperAdmin}
             roleLabel={isSuperAdmin ? 'SUPER_ADMIN' : 'ADMIN'}
             generatedBy={profile?.name || user.email || 'Admin'}
-            currentUserId={user.id}
+            t={t}
           />
         ) : null}
 
@@ -3495,39 +3751,67 @@ function App() {
         {activeDashboardView === 'reports' ? (
         <>
           {/* Round setup / info panel */}
-          <section className="panel report-setup-panel">
-            <h2>{t('roundReports')}</h2>
+          <section className="panel report-setup-panel" aria-labelledby="round-report-title">
+            <div className="report-section-heading">
+              <div>
+                <p className="report-kicker">{t('reports')}</p>
+                <h2 id="round-report-title">{t('roundReports')}</h2>
+                <p className="report-description">{t('roundSetupHelp')}</p>
+              </div>
+              {isAdmin && hasReportScope ? (
+                <span
+                  className={`report-round-state ${openRound ? 'is-open' : 'is-ready'}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {openRound
+                    ? `${t('roundLabel')} ${openRound.roundNumber} · ${t('roundOpen')}`
+                    : `${t('roundLabel')} ${nextRoundNumber} · ${t('roundReady')}`}
+                </span>
+              ) : null}
+            </div>
 
             {isAdmin ? (
               <>
-                <div className="filters-grid">
+                <div className="report-round-customer-grid">
+                  <FarmerSelect
+                    farmerOptions={farmerOptions}
+                    value={reportPerson.id}
+                    searchValue={reportPerson.name}
+                    onSearchChange={(name) =>
+                      setReportPerson((previous) => ({ ...previous, name }))
+                    }
+                    onChange={(customer) => {
+                      if (customer && typeof customer !== 'string') {
+                        setReportPerson({ id: customer.id, name: customer.name })
+                      } else {
+                        setReportPerson((previous) => ({ ...previous, id: '' }))
+                      }
+                      setRoundEditId(null)
+                      setRoundForm({
+                        startDate: '',
+                        finishDate: '',
+                      })
+                      setRoundMessage('')
+                    }}
+                    label={t('customerName')}
+                    placeholder={t('searchCustomer')}
+                    noResults={t('noMatchingCustomers')}
+                    mobileMissing={t('mobileNumberNotRegistered')}
+                  />
                   <label>
-                    {t('reportPersonName')}
+                    {t('phoneNumber')}
                     <input
                       type="text"
-                      value={reportPerson.name}
-                      onChange={(event) =>
-                        setReportPerson((previous) => ({ ...previous, name: event.target.value }))
-                      }
-                      placeholder={t('name')}
+                      value={selectedReportCustomer?.phone ?? ''}
+                      readOnly
+                      placeholder={selectedReportCustomer
+                        ? t('mobileNumberNotRegistered')
+                        : t('selectCustomerToSeePhone')}
                     />
                   </label>
-                  <label>
-                    {t('reportPersonPhone')}
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={10}
-                      value={reportPerson.phone}
-                      onChange={(event) =>
-                        setReportPerson((previous) => ({
-                          ...previous,
-                          phone: normalizePhone(event.target.value),
-                        }))
-                      }
-                      placeholder="9961153291"
-                    />
-                  </label>
+                </div>
+                <div className="report-round-fields-grid">
                   <label>
                     {t('startDateAdmin')}
                     <input
@@ -3544,14 +3828,8 @@ function App() {
                       type="number"
                       min="1"
                       step="1"
-                      value={roundForm.roundNumber}
-                      onChange={(event) =>
-                        setRoundForm((previous) => ({
-                          ...previous,
-                          roundNumber: event.target.value.replace(/\D/g, ''),
-                        }))
-                      }
-                      placeholder={String(nextRoundNumber)}
+                      value={roundEditId ? String(editingRoundNumber) : String(nextRoundNumber)}
+                      readOnly
                     />
                   </label>
                   <label>
@@ -3565,6 +3843,9 @@ function App() {
                     />
                   </label>
                 </div>
+                {!hasReportScope ? (
+                  <p className="report-selection-hint">{t('reportPersonRequired')}</p>
+                ) : null}
                 <div className="actions report-form-actions">
                   {roundEditId ? (
                     <>
@@ -3582,14 +3863,18 @@ function App() {
                     </>
                   ) : (
                     <>
-                      <button type="button" onClick={handleStartRound} disabled={roundLoading}>
+                      <button
+                        type="button"
+                        onClick={handleStartRound}
+                        disabled={roundLoading || !hasReportScope || Boolean(openRound)}
+                      >
                         {t('startRound')}
                       </button>
                       <button
                         type="button"
                         className="secondary"
                         onClick={handleFinishOpenRound}
-                        disabled={roundLoading}
+                        disabled={roundLoading || !hasReportScope || !openRound}
                       >
                         {t('finishOpenRound')}
                       </button>
@@ -3615,9 +3900,63 @@ function App() {
             {roundMessage ? <p className="auth-message">{roundMessage}</p> : null}
           </section>
 
+          {customerRoundStatuses.length ? (
+            <section className="panel report-data-panel">
+              <div className="report-section-heading">
+                <div>
+                  <p className="report-kicker">{t('roundReports')}</p>
+                  <h2>{t('customerRoundStatus')}</h2>
+                </div>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t('name')}</th>
+                      <th>{t('phoneNumber')}</th>
+                      <th>{t('roundLabel')}</th>
+                      <th>{t('roundStatus')}</th>
+                      <th>{t('startDateAdmin')}</th>
+                      <th>{t('finishDateAdmin')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {customerRoundStatuses.map((customer) => (
+                      <tr key={customer.id}>
+                        <td>{customer.name || '-'}</td>
+                        <td>{customer.phone || '-'}</td>
+                        <td>
+                          {customer.roundNumber
+                            ? `${t('roundLabel')} ${customer.roundNumber}`
+                            : '-'}
+                        </td>
+                        <td>
+                          {customer.currentRound
+                            ? (
+                              <span className={`round-status-pill ${customer.currentRound.status === 'open' ? 'is-open' : 'is-finished'}`}>
+                                {customer.currentRound.status === 'open' ? t('roundOpen') : t('roundFinished')}
+                              </span>
+                            )
+                            : <span className="round-status-pill is-idle">{t('noRoundStarted')}</span>}
+                        </td>
+                        <td>{customer.currentRound?.startDate || '-'}</td>
+                        <td>{customer.currentRound?.endDate || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+
           {/* Round summaries table panel */}
-          <section className="panel">
-            <h2>{t('roundLabel')}</h2>
+          <section className="panel report-data-panel">
+            <div className="report-section-heading">
+              <div>
+                <p className="report-kicker">{t('reportHistory')}</p>
+                <h2>{t('roundLabel')}</h2>
+              </div>
+            </div>
             {roundSummaries.length === 0 ? (
               <p className="empty-state">{t('noRoundReports')}</p>
             ) : (
@@ -3649,7 +3988,7 @@ function App() {
                         <td>{item.status === 'finished' ? t('roundFinished') : t('roundOpen')}</td>
                         <td>{item.totalBeforeDry.toFixed(2)}</td>
                         <td>{item.totalAfterDry.toFixed(2)}</td>
-                        <td>{formatRatio(item.averageRatio)}</td>
+                        <td>{formatDryingRatio(item.averageRatio)}</td>
                         <td>{item.totalEntries}</td>
                         {isAdmin ? (
                           <td className="row-actions">
@@ -3675,8 +4014,13 @@ function App() {
           </section>
 
           {/* Monthly report panel */}
-          <section className="panel">
-            <h2>{t('monthlyReport')}</h2>
+          <section className="panel report-data-panel">
+            <div className="report-section-heading">
+              <div>
+                <p className="report-kicker">{t('reports')}</p>
+                <h2>{t('monthlyReport')}</h2>
+              </div>
+            </div>
             {monthlyRoundSummary.length === 0 ? (
               <p className="empty-state">-</p>
             ) : (
@@ -3697,7 +4041,7 @@ function App() {
                         <td>{item.period}</td>
                         <td>{item.totalBeforeDry.toFixed(2)}</td>
                         <td>{item.totalAfterDry.toFixed(2)}</td>
-                        <td>{formatRatio(item.averageRatio)}</td>
+                        <td>{formatDryingRatio(item.averageRatio)}</td>
                         <td>{item.totalEntries}</td>
                       </tr>
                     ))}
@@ -3708,8 +4052,13 @@ function App() {
           </section>
 
           {/* Yearly report panel */}
-          <section className="panel">
-            <h2>{t('yearlyReport')}</h2>
+          <section className="panel report-data-panel">
+            <div className="report-section-heading">
+              <div>
+                <p className="report-kicker">{t('reports')}</p>
+                <h2>{t('yearlyReport')}</h2>
+              </div>
+            </div>
             {yearlyRoundSummary.length === 0 ? (
               <p className="empty-state">-</p>
             ) : (
@@ -3730,7 +4079,7 @@ function App() {
                         <td>{item.period}</td>
                         <td>{item.totalBeforeDry.toFixed(2)}</td>
                         <td>{item.totalAfterDry.toFixed(2)}</td>
-                        <td>{formatRatio(item.averageRatio)}</td>
+                        <td>{formatDryingRatio(item.averageRatio)}</td>
                         <td>{item.totalEntries}</td>
                       </tr>
                     ))}

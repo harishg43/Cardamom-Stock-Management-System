@@ -1,3 +1,5 @@
+import { formatDryingRatio } from '../services/dryingRatio'
+
 function StockList({
   items,
   onEdit,
@@ -9,11 +11,6 @@ function StockList({
   formatCustomerName = (value) => value,
   showAvailableStock = true,
 }) {
-  const formatRatio = (value) => {
-    const fixed = value.toFixed(3)
-    return fixed.endsWith('0') ? fixed.slice(0, -1) : fixed
-  }
-
   const formatDate = (value) => {
     if (!value) {
       return '-'
@@ -27,7 +24,12 @@ function StockList({
     return `${bagText} / ${weightText}`
   }
 
-  const isStockOutRecord = (item) => Boolean(String(item.stockReason ?? '').trim()) || item.afterDryWeight < 0
+  const isStockOutRecord = (item) => {
+    if (item.movementType === 'in' || item.movementType === 'out') {
+      return item.movementType === 'out'
+    }
+    return Boolean(String(item.stockReason ?? '').trim()) || item.afterDryWeight < 0
+  }
 
   return (
     <section className="panel">
@@ -135,7 +137,7 @@ function StockList({
                   <td>{formatDate(item.stockDate)}</td>
                   <td>{formatBagWeight(item.beforeDryBags, item.beforeDryWeight)}</td>
                   <td>{formatBagWeight(item.afterDryBags, item.afterDryWeight)}</td>
-                  <td>{formatRatio(item.dryingRatio)}</td>
+                  <td>{formatDryingRatio(item.dryingRatio)}</td>
                   {showAvailableStock ? <td>{item.availableStock.toFixed(2)}</td> : null}
                   <td>{isStockOutRecord(item) ? t('stockOut') : t('stockIn')}</td>
                   {canManage ? (
